@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "sleigh_bells_kawai",
+  "name": "Sleigh Bells (Kawai)",
+  "description": "Warm, resonant Kawai-style sleigh bells with a strong 2.5 kHz body and 10 kHz sparkle tail.",
+  "bpm_bounds": { "min": 75, "max": 145 },
+  "humanize_ms": 5,
+  "layers": [
+    {
+      "type": "synth",
+      "engine": "sleigh_bells",
+      "subdivision": 2,
+      "pattern": [1.0, 0.44, 0.88, 0.44, 0.96, 0.44, 0.88, 0.44],
+      "pan": 0.06,
+      "gain": 0.82,
+      "params": {
+        "preset": "kawai",
+        "shake_ms": 95,
+        "pre_shake_ms": 46,
+        "tail_ms": 340,
+        "brightness": 0.62
+      }
+    }
+  ]
+}

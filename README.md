@@ -9,6 +9,7 @@ synthesis and optional user-supplied `.wav` sample packs.
 | ID | Name | Description |
 | --- | --- | --- |
 | `sleigh_bells` | Sleigh Bells | Synthesized sleigh bells on eighth notes with accented beats 1 and 3. |
+| `sleigh_bells_kawai` | Sleigh Bells (Kawai) | Warm, resonant Kawai-style sleigh bells with a strong 2.5 kHz body and 10 kHz sparkle tail. |
 | `more_cowbell` | More Cowbell | Metallic dual-tone cowbell groove on quarter notes. |
 
 ## Installation

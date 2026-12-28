@@ -11,6 +11,7 @@ from tests import DOMAIN
 
 EXPECTED_PACKS = {
     "sleigh_bells",
+    "sleigh_bells_kawai",
     "more_cowbell",
 }
 

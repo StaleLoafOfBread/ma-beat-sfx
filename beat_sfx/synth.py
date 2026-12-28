@@ -49,6 +49,13 @@ from .const import (
     MIN_ACCENT,
     MS_PER_SECOND,
     NORMALIZATION_CEILING,
+    SLEIGH_KAWAI_FREQUENCIES_HZ,
+    SLEIGH_KAWAI_GAINS,
+    SLEIGH_KAWAI_NUM_BELLS_MAX,
+    SLEIGH_KAWAI_NUM_BELLS_MIN,
+    SLEIGH_KAWAI_RADIUS_44K,
+    SLEIGH_KAWAI_SOUND_DECAY_44K,
+    SLEIGH_KAWAI_VARY_FACTOR,
     SLEIGH_MAX_TEMPO_SCALE,
     SLEIGH_MIN_TEMPO_SCALE,
     SLEIGH_PHISEM_COLLISION_SCALE,
@@ -133,32 +140,44 @@ def _tempo_scale(bpm: float | None) -> float:
     return _clamp(
         SLEIGH_REFERENCE_BPM / bpm,
         SLEIGH_MIN_TEMPO_SCALE,
-        SLEIGH_MAX_TEMPO_SCALE,
+        SLEIGH_KAWAI_FREQUENCIES_HZ,
+    SLEIGH_KAWAI_GAINS,
+    SLEIGH_KAWAI_NUM_BELLS_MAX,
+    SLEIGH_KAWAI_NUM_BELLS_MIN,
+    SLEIGH_KAWAI_RADIUS_44K,
+    SLEIGH_KAWAI_SOUND_DECAY_44K,
+    SLEIGH_KAWAI_VARY_FACTOR,
+    SLEIGH_MAX_TEMPO_SCALE,
     )
 
 
-def _phisem_resonate(
+def _phisem_resonate(  # noqa: PLR0913
     energy: NDArray[np.float64],
     sample_rate: int,
     anchor_idx: int,
     num_bells: float,
     brightness: float,
     rng: np.random.Generator,
+    *,
+    preset_freqs: tuple[float, ...] = SLEIGH_PHISEM_FREQUENCIES_HZ,
+    preset_gains: tuple[float, ...] = SLEIGH_PHISEM_GAINS,
+    radius_44k: float = SLEIGH_PHISEM_RADIUS_44K,
+    sound_decay_44k: float = SLEIGH_PHISEM_SOUND_DECAY_44K,
+    vary_factor: float = SLEIGH_PHISEM_VARY_FACTOR,
+    skip_eq: bool = False,
 ) -> NDArray[np.float32]:
     """Run Perry Cook's PhISEM parallel resonator bank over a shake energy curve."""
     total_samples = energy.size
     rate_scale = SLEIGH_PHISEM_REF_SAMPLE_RATE / float(sample_rate)
-    radius = SLEIGH_PHISEM_RADIUS_44K**rate_scale
-    sound_decay = SLEIGH_PHISEM_SOUND_DECAY_44K**rate_scale
+    radius = radius_44k**rate_scale
+    sound_decay = sound_decay_44k**rate_scale
     base_prob = min(0.95, max(0.0, num_bells / SLEIGH_PHISEM_COLLISION_SCALE))
     hit_prob = 1.0 - (1.0 - base_prob) ** rate_scale
 
     nyquist_limit = sample_rate * 0.46
-    bright_shift = 0.88 + 0.24 * brightness
-    base_freqs = [
-        min(nyquist_limit, freq * bright_shift) for freq in SLEIGH_PHISEM_FREQUENCIES_HZ
-    ]
-    gains = list(SLEIGH_PHISEM_GAINS)
+    bright_shift = 0.94 + 0.12 * brightness if skip_eq else 0.88 + 0.24 * brightness
+    base_freqs = [min(nyquist_limit, freq * bright_shift) for freq in preset_freqs]
+    gains = list(preset_gains)
     two_pi_over_sr = _TWO_PI / float(sample_rate)
     a2 = radius * radius
     a1 = [-2.0 * radius * math.cos(two_pi_over_sr * freq) for freq in base_freqs]
@@ -182,7 +201,7 @@ def _phisem_resonate(
             for m in range(n_modes):
                 f = min(
                     nyquist_limit,
-                    base_freqs[m] * (1.0 + SLEIGH_PHISEM_VARY_FACTOR * float(jitters[n, m])),
+                    base_freqs[m] * (1.0 + vary_factor * float(jitters[n, m])),
                 )
                 a1[m] = -2.0 * radius * math.cos(two_pi_over_sr * f)
         exc = snd_level
@@ -194,6 +213,10 @@ def _phisem_resonate(
             y1[m] = out
             acc += out
         raw[n] = acc
+
+    if skip_eq:
+        # Preserve the strong 2.5 kHz body and 10 kHz peak of the Kawai-style bell.
+        return _highpass_diff(raw.astype(np.float32), mix=0.22)
 
     # Two-zero FIR equalizer (y[n] = x[n] - x[n-2]) clears low mud and Nyquist fizz.
     eq = np.empty_like(raw)
@@ -251,13 +274,34 @@ def render_sleigh_bells(
     energy[:pre_samples] = 0.06 + 0.94 * (ramp_x**2.0)
     post_len = total_samples - pre_samples
     post_t = np.arange(post_len, dtype=np.float64) / float(sample_rate)
-    decay_sec = max(0.025, (tail_ms * 0.34) / MS_PER_SECOND)
-    energy[pre_samples:] = np.exp(-post_t / decay_sec)
-
-    num_bells = SLEIGH_PHISEM_NUM_BELLS_MIN + (
-        SLEIGH_PHISEM_NUM_BELLS_MAX - SLEIGH_PHISEM_NUM_BELLS_MIN
-    ) * level
-    rendered = _phisem_resonate(energy, sample_rate, pre_samples, num_bells, brightness, gen)
+    is_kawai = str(cfg.get("preset", "")).lower() == "kawai"
+    if is_kawai:
+        # Two-stage decay: sharp initial drop (-6 dB in ~25 ms) into a long airy shimmer tail.
+        energy[pre_samples:] = 0.58 * np.exp(-post_t / 0.028) + 0.42 * np.exp(-post_t / 0.145)
+        num_bells = SLEIGH_KAWAI_NUM_BELLS_MIN + (
+            SLEIGH_KAWAI_NUM_BELLS_MAX - SLEIGH_KAWAI_NUM_BELLS_MIN
+        ) * level
+        rendered = _phisem_resonate(
+            energy,
+            sample_rate,
+            pre_samples,
+            num_bells,
+            brightness,
+            gen,
+            preset_freqs=SLEIGH_KAWAI_FREQUENCIES_HZ,
+            preset_gains=SLEIGH_KAWAI_GAINS,
+            radius_44k=SLEIGH_KAWAI_RADIUS_44K,
+            sound_decay_44k=SLEIGH_KAWAI_SOUND_DECAY_44K,
+            vary_factor=SLEIGH_KAWAI_VARY_FACTOR,
+            skip_eq=True,
+        )
+    else:
+        decay_sec = max(0.025, (tail_ms * 0.34) / MS_PER_SECOND)
+        energy[pre_samples:] = np.exp(-post_t / decay_sec)
+        num_bells = SLEIGH_PHISEM_NUM_BELLS_MIN + (
+            SLEIGH_PHISEM_NUM_BELLS_MAX - SLEIGH_PHISEM_NUM_BELLS_MIN
+        ) * level
+        rendered = _phisem_resonate(energy, sample_rate, pre_samples, num_bells, brightness, gen)
 
     # Apply a smooth tail fade-out over the last 10 ms to avoid truncation clicks.
     fade_len = min(total_samples // 4, max(16, _ms_to_samples(10.0, sample_rate)))
