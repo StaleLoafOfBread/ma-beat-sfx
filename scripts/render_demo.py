@@ -279,6 +279,11 @@ def main() -> int:
     """Parse CLI arguments and write the rendered demo WAV file."""
     parser = argparse.ArgumentParser(description="Render a Beat SFX demo WAV file.")
     parser.add_argument("--pack", default="sleigh_bells", help="Sound pack ID to render.")
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="Render all built-in packs into demo_out/ for quick auditioning.",
+    )
     parser.add_argument("--bpm", type=float, default=120.0, help="Target song BPM.")
     parser.add_argument("--key", default=None, help='Optional musical key, e.g. "G minor".')
     parser.add_argument("--bars", type=int, default=8, help="Number of 4/4 bars to render.")
@@ -295,6 +300,32 @@ def main() -> int:
     args = parser.parse_args()
 
     packs = load_packs(args.custom_packs_dir)
+    if args.all:
+        out_dir = REPOSITORY / "demo_out"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        key_text = args.key or "G minor"
+        musical_key = parse_musical_key(key_text)
+        options = DemoOptions(
+            bpm=args.bpm,
+            bars=args.bars,
+            sample_rate=args.sample_rate,
+            musical_key=musical_key,
+            master_gain=args.gain,
+            seed=args.seed,
+        )
+        for pack_id, pack in sorted(packs.items()):
+            audio = render_pack_demo(pack, options)
+            if args.mix_with:
+                audio = _overlay_with_wav(audio, Path(args.mix_with), args.sample_rate)
+            out_path = out_dir / f"{pack_id}.wav"
+            write_wav_s16le(out_path, audio, args.sample_rate)
+            effective_bpm = _fold_bpm(args.bpm, pack.bpm_bounds)
+            print(
+                f"Wrote {out_path} ({pack.pack_id}, effective_bpm={effective_bpm:.1f}, "
+                f"key={key_text}, frames={audio.shape[0]}, sr={args.sample_rate})"
+            )
+        return 0
+
     if args.pack not in packs:
         available = ", ".join(sorted(packs))
         print(f"Unknown pack {args.pack!r}. Available: {available}", file=sys.stderr)
