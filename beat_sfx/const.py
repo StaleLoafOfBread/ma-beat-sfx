@@ -216,6 +216,9 @@ DEFAULT_OSC_HOLD_MS: Final[float] = 40.0
 # Formant-synthesized jolly theatrical baritone "Ho Ho Ho!" constants.
 HO_BASE_F0_HZ: Final[float] = 225.0
 HO_FORMANT_BWS_HZ: Final[tuple[float, float, float, float]] = (52.0, 75.0, 110.0, 145.0)
+HO_DEFAULT_BASS_BOOST: Final[float] = 0.75
+HO_DEFAULT_LOWPASS_HZ: Final[float] = 1300.0
+HO_SUB_OCTAVE_MIX: Final[float] = 0.55
 HO_POOL_SIZE: Final[int] = 4
 
 # WAV decoding and resampling limits.

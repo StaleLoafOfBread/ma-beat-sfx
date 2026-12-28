@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "id": "holiday_cheer",
+  "name": "Holiday Cheer",
+  "description": "Warm sleigh bells layered with a bass-boosted 'Ho Ho Ho!' on major phrase drops (beat 1 every 8 bars).",
+  "bpm_bounds": { "min": 75, "max": 145 },
+  "humanize_ms": 5,
+  "layers": [
+    {
+      "type": "synth",
+      "engine": "sleigh_bells",
+      "subdivision": 2,
+      "pattern": [1.0, 0.44, 0.88, 0.44, 0.96, 0.44, 0.88, 0.44],
+      "pan": 0.06,
+      "gain": 0.78,
+      "params": {
+        "preset": "warm",
+        "shake_ms": 95,
+        "pre_shake_ms": 46,
+        "tail_ms": 340,
+        "brightness": 0.62
+      }
+    },
+    {
+      "type": "synth",
+      "engine": "ho_ho_ho",
+      "subdivision": 1,
+      "pattern": [
+        1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+      ],
+      "pan": 0.0,
+      "gain": 0.72,
+      "params": {
+        "base_f0_hz": 225,
+        "bass_boost": 0.85,
+        "lowpass_hz": 1250
+      }
+    }
+  ]
+}

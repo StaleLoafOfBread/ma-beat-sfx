@@ -46,7 +46,10 @@ from .const import (
     DRUM_KICK_START_HZ,
     DRUM_SHAKER_DURATION_MS,
     HO_BASE_F0_HZ,
+    HO_DEFAULT_BASS_BOOST,
+    HO_DEFAULT_LOWPASS_HZ,
     HO_FORMANT_BWS_HZ,
+    HO_SUB_OCTAVE_MIX,
     MAX_ACCENT,
     MIN_ACCENT,
     MS_PER_SECOND,
@@ -721,6 +724,25 @@ def _formant_filter(
     return out
 
 
+def _lowpass_one_pole(
+    signal: NDArray[np.float64],
+    cutoff_hz: float,
+    sample_rate: int,
+) -> NDArray[np.float64]:
+    """Apply a smooth one-pole low-pass filter to warm high frequencies."""
+    if signal.size == 0:
+        return signal
+    dt = 1.0 / float(sample_rate)
+    rc = 1.0 / (_TWO_PI * max(20.0, cutoff_hz))
+    alpha = dt / (rc + dt)
+    out = np.empty_like(signal)
+    state = 0.0
+    for i in range(signal.size):
+        state += alpha * (signal[i] - state)
+        out[i] = state
+    return out
+
+
 def _render_ho_syllable(
     sample_rate: int,
     duration_ms: float,
@@ -730,9 +752,11 @@ def _render_ho_syllable(
     breath_ms: float,
     tremolo_depth: float,
     formant_shift: float,
+    bass_boost: float,
+    lowpass_hz: float,
     rng: np.random.Generator,
 ) -> NDArray[np.float64]:
-    """Synthesize a single aspirated 'Ho!' syllable using cascade formant modeling."""
+    """Synthesize a single warm, bass-boosted 'Ho!' syllable using cascade formants."""
     total_n = max(1, _ms_to_samples(duration_ms, sample_rate))
     breath_n = min(total_n // 2, max(1, _ms_to_samples(breath_ms, sample_rate)))
     t = np.arange(total_n, dtype=np.float64) / float(sample_rate)
@@ -774,11 +798,11 @@ def _render_ho_syllable(
     # Soft aspirated /h/ onset breath plus faint continuous vocal breathiness.
     breath_env = np.zeros(total_n, dtype=np.float64)
     breath_env[:breath_n] = np.hanning(max(2, breath_n * 2))[:breath_n]
-    noise = rng.standard_normal(total_n) * (0.28 * breath_env + 0.032 * voice_env)
+    noise = rng.standard_normal(total_n) * (0.24 * breath_env + 0.025 * voice_env)
 
     excitation = glottal * voice_env * 3.2 + noise
 
-    # Cascade F1 -> F2 -> F3 -> F4 reproduces the booming H2 dominance at F1 and singer's ring.
+    # Cascade F1 -> F2 -> F3 -> F4 reproduces the booming H2 dominance at F1.
     vocal = excitation
     for f0, f1, bw in zip(formants_start_hz, formants_end_hz, HO_FORMANT_BWS_HZ, strict=True):
         vocal = _formant_filter(
@@ -789,7 +813,7 @@ def _render_ho_syllable(
             bw,
         )
 
-    # Blend parallel F3/F4 singer's formant rings so upper presence matches a booming laugh.
+    # Restrained parallel F3/F4 blend keeps intelligibility without exposing synthetic edge.
     f3_ring = _formant_filter(
         excitation,
         sample_rate,
@@ -809,10 +833,26 @@ def _render_ho_syllable(
     f4_peak = float(np.max(np.abs(f4_ring))) + 1e-9
     shaped = (
         (vocal / peak) * voice_env
-        + 0.24 * (f3_ring / f3_peak) * voice_env
-        + 0.14 * (f4_ring / f4_peak) * voice_env
+        + 0.08 * (f3_ring / f3_peak) * voice_env
+        + 0.04 * (f4_ring / f4_peak) * voice_env
     )
-    return np.tanh(shaped * 1.35)
+
+    # Warm two-stage low-pass hides upper synthesis artifacts.
+    warm = _lowpass_one_pole(
+        _lowpass_one_pole(shaped, lowpass_hz, sample_rate),
+        lowpass_hz * 1.15,
+        sample_rate,
+    )
+
+    # Sub-octave chest sine + low-shelf bass boost anchor the laugh as a warm bass element.
+    boost = _clamp(bass_boost, 0.0, 1.5)
+    if boost > 0.0:
+        sub_phase = np.cumsum((0.5 * pitch_curve * vibrato) / float(sample_rate)) % 1.0
+        sub_osc = np.sin(_TWO_PI * sub_phase) * voice_env
+        low_shelf = _lowpass_one_pole(warm, 260.0, sample_rate)
+        warm = warm + boost * (HO_SUB_OCTAVE_MIX * sub_osc + 1.15 * low_shelf)
+
+    return np.tanh(warm * 1.25)
 
 
 def render_ho_ho_ho(
@@ -822,17 +862,19 @@ def render_ho_ho_ho(
     rng: np.random.Generator | None = None,
 ) -> RenderBuffer:
     """
-    Synthesize a jolly three-syllable theatrical baritone 'Ho Ho Ho!' using cascade formants.
+    Synthesize a jolly, bass-boosted three-syllable 'Ho Ho Ho!' using cascade formants.
 
     :param sample_rate: Target sample rate in Hz.
     :param accent: Hit intensity from ``0.0`` to ``1.0``.
-    :param params: Optional dict supporting ``base_f0_hz``.
+    :param params: Optional dict supporting ``base_f0_hz``, ``bass_boost``, and ``lowpass_hz``.
     :param rng: Optional NumPy random generator for organic per-render variance.
     """
     cfg = params or {}
     gen = rng if rng is not None else np.random.default_rng()
     level = _clamp(accent, MIN_ACCENT, MAX_ACCENT)
     base_f0 = float(cfg.get("base_f0_hz", HO_BASE_F0_HZ)) * float(gen.uniform(0.96, 1.04))
+    bass_boost = float(cfg.get("bass_boost", HO_DEFAULT_BASS_BOOST))
+    lowpass_hz = float(cfg.get("lowpass_hz", HO_DEFAULT_LOWPASS_HZ))
     formant_shift = float(gen.uniform(0.96, 1.04))
 
     # (offset_ms, dur_ms, pitch_knots, f_start, f_end, breath_ms, tremolo, gain)
@@ -884,6 +926,8 @@ def render_ho_ho_ho(
             breath_ms * float(gen.uniform(0.90, 1.12)),
             trem,
             formant_shift,
+            bass_boost,
+            lowpass_hz,
             gen,
         )
         end_i = min(total_n, start_i + syl.size)

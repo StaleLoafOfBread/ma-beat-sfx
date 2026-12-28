@@ -65,7 +65,11 @@
       },
       "ho_ho_ho": {
         "name": "Ho Ho Ho!",
-        "description": "Formant-synthesized bass-baritone 'Ho Ho Ho!' laugh on beat 1 every 4 bars."
+        "description": "Warm, bass-boosted 'Ho Ho Ho!' laugh on phrase downbeats (beat 1 every 4 bars)."
+      },
+      "holiday_cheer": {
+        "name": "Holiday Cheer",
+        "description": "Warm sleigh bells layered with a bass-boosted 'Ho Ho Ho!' on major phrase drops (beat 1 every 8 bars)."
       }
     }
   }
