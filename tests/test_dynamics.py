@@ -142,7 +142,9 @@ def test_scheduler_respects_silence_gate_and_energy_scaling() -> None:
     quiet_dyn = TrackDynamics(duration_sec=20.0, rms_energy=(0.01, 0.01))
     out_silent = sched_silent.render_chunk_float32(
         frames,
-        TrackTiming(track_key="t1", bpm=120.0, elapsed_sec=1.0, is_playing=True, dynamics=quiet_dyn),
+        TrackTiming(
+            track_key="t1", bpm=120.0, elapsed_sec=1.0, is_playing=True, dynamics=quiet_dyn
+        ),
     )
     assert float(np.max(np.abs(out_silent))) == 0.0
 
@@ -150,14 +152,18 @@ def test_scheduler_respects_silence_gate_and_energy_scaling() -> None:
     verse_dyn = TrackDynamics(duration_sec=20.0, rms_energy=(0.25, 0.25))
     out_verse = sched_verse.render_chunk_float32(
         frames,
-        TrackTiming(track_key="t2", bpm=120.0, elapsed_sec=1.0, is_playing=True, dynamics=verse_dyn),
+        TrackTiming(
+            track_key="t2", bpm=120.0, elapsed_sec=1.0, is_playing=True, dynamics=verse_dyn
+        ),
     )
 
     sched_chorus = PackScheduler(pack, cfg, rng=np.random.default_rng(2))
     chorus_dyn = TrackDynamics(duration_sec=20.0, rms_energy=(0.95, 0.95))
     out_chorus = sched_chorus.render_chunk_float32(
         frames,
-        TrackTiming(track_key="t2", bpm=120.0, elapsed_sec=1.0, is_playing=True, dynamics=chorus_dyn),
+        TrackTiming(
+            track_key="t2", bpm=120.0, elapsed_sec=1.0, is_playing=True, dynamics=chorus_dyn
+        ),
     )
     verse_rms = float(np.sqrt(np.mean(out_verse**2)))
     chorus_rms = float(np.sqrt(np.mean(out_chorus**2)))

@@ -195,9 +195,14 @@ def load_wav_sample(
     if peak > 1e-4:
         resampled = np.asarray(resampled * (NORMALIZATION_CEILING / peak), dtype=np.float32)
     if anchor_ms is not None:
-        anchor_offset = max(
-            0, min(resampled.shape[0] - 1, round(anchor_ms * target_sample_rate / MS_PER_SECOND))
-        ) if resampled.shape[0] > 0 else 0
+        anchor_offset = (
+            max(
+                0,
+                min(resampled.shape[0] - 1, round(anchor_ms * target_sample_rate / MS_PER_SECOND)),
+            )
+            if resampled.shape[0] > 0
+            else 0
+        )
     else:
         anchor_offset = _detect_sample_anchor(resampled, target_sample_rate)
     return RenderBuffer(

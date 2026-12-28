@@ -345,7 +345,8 @@ class BeatSfxProvider(MusicProvider):
         """Build the latest :class:`SchedulerConfig` snapshot from provider settings."""
         gain_pct = self._config_float(CONF_MASTER_GAIN_PCT, float(DEFAULT_MASTER_GAIN_PCT))
         phase_offset_ms = self._config_float(CONF_PHASE_OFFSET_MS, float(DEFAULT_PHASE_OFFSET_MS))
-        def _config_bool(key: str, default: bool) -> bool:
+
+        def _config_bool(key: str, *, default: bool) -> bool:
             raw = self.config.get_value(key)
             return raw if isinstance(raw, bool) else default
 
@@ -355,21 +356,23 @@ class BeatSfxProvider(MusicProvider):
             sample_rate=DEFAULT_SAMPLE_RATE,
             master_gain=max(0.0, min(1.0, gain_pct / 100.0)),
             phase_offset_ms=phase_offset_ms,
-            enable_key_sync=_config_bool(CONF_ENABLE_KEY_SYNC, DEFAULT_ENABLE_KEY_SYNC),
+            enable_key_sync=_config_bool(CONF_ENABLE_KEY_SYNC, default=DEFAULT_ENABLE_KEY_SYNC),
             untracked_behavior=untracked,
             default_bpm=default_bpm,
             enable_dynamic_volume=_config_bool(
-                CONF_ENABLE_DYNAMIC_VOLUME, DEFAULT_ENABLE_DYNAMIC_VOLUME
+                CONF_ENABLE_DYNAMIC_VOLUME, default=DEFAULT_ENABLE_DYNAMIC_VOLUME
             ),
             enable_vocal_ducking=_config_bool(
-                CONF_ENABLE_VOCAL_DUCKING, DEFAULT_ENABLE_VOCAL_DUCKING
+                CONF_ENABLE_VOCAL_DUCKING, default=DEFAULT_ENABLE_VOCAL_DUCKING
             ),
             enable_adaptive_density=_config_bool(
-                CONF_ENABLE_ADAPTIVE_DENSITY, DEFAULT_ENABLE_ADAPTIVE_DENSITY
+                CONF_ENABLE_ADAPTIVE_DENSITY, default=DEFAULT_ENABLE_ADAPTIVE_DENSITY
             ),
-            enable_tone_match=_config_bool(CONF_ENABLE_TONE_MATCH, DEFAULT_ENABLE_TONE_MATCH),
+            enable_tone_match=_config_bool(
+                CONF_ENABLE_TONE_MATCH, default=DEFAULT_ENABLE_TONE_MATCH
+            ),
             enable_humanization=_config_bool(
-                CONF_ENABLE_HUMANIZATION, DEFAULT_ENABLE_HUMANIZATION
+                CONF_ENABLE_HUMANIZATION, default=DEFAULT_ENABLE_HUMANIZATION
             ),
         )
 
@@ -483,6 +486,36 @@ class BeatSfxProvider(MusicProvider):
                 fallback = queue
         return fallback
 
+    def _resolve_flow_stream_position(
+        self,
+        queue: PlayerQueue,
+        item: QueueItem,
+        stream_time_sec: float,
+        playback_speed: float,
+    ) -> tuple[QueueItem, float] | None:
+        """Resolve active queue item and elapsed seconds from the flow-mode stream log."""
+        pq_data = self.mass.player_queues.queue_data_or_none(queue.queue_id)
+        flow_log = getattr(pq_data, "flow_mode_stream_log", None)
+        if not flow_log:
+            return None
+        cumulative = 0.0
+        chosen = flow_log[-1]
+        for entry in flow_log:
+            if entry.seconds_streamed is None:
+                chosen = entry
+                break
+            entry_dur = float(entry.seconds_streamed)
+            if stream_time_sec < cumulative + entry_dur:
+                chosen = entry
+                break
+            cumulative += entry_dur
+        resolved_item = self.mass.player_queues.get_item(queue.queue_id, chosen.queue_item_id)
+        elapsed_sec = (
+            float(chosen.seek_position or 0.0)
+            + max(0.0, stream_time_sec - cumulative) * playback_speed
+        )
+        return (resolved_item if resolved_item is not None else item), elapsed_sec
+
     def _resolve_timing_for_pack(
         self, pack_id: str, stream_time_sec: float | None = None
     ) -> TrackTiming:
@@ -501,29 +534,11 @@ class BeatSfxProvider(MusicProvider):
         # Lock directly to the flow stream's sample timeline when available so Sendspin/FFmpeg
         # buffering ahead of wallclock never desyncs overlay beats from the main audio in amix.
         if stream_time_sec is not None:
-            pq_data = self.mass.player_queues.queue_data_or_none(queue.queue_id)
-            flow_log = getattr(pq_data, "flow_mode_stream_log", None)
-            if flow_log:
-                cumulative = 0.0
-                chosen = flow_log[-1]
-                for entry in flow_log:
-                    if entry.seconds_streamed is None:
-                        chosen = entry
-                        break
-                    entry_dur = float(entry.seconds_streamed)
-                    if stream_time_sec < cumulative + entry_dur:
-                        chosen = entry
-                        break
-                    cumulative += entry_dur
-                resolved_item = self.mass.player_queues.get_item(
-                    queue.queue_id, chosen.queue_item_id
-                )
-                if resolved_item is not None:
-                    item = resolved_item
-                elapsed_sec = (
-                    float(chosen.seek_position or 0.0)
-                    + max(0.0, stream_time_sec - cumulative) * playback_speed
-                )
+            flow_pos = self._resolve_flow_stream_position(
+                queue, item, stream_time_sec, playback_speed
+            )
+            if flow_pos is not None:
+                item, elapsed_sec = flow_pos
 
         self._ensure_analysis_requested(item)
         if queue.next_item is not None:

@@ -192,9 +192,7 @@ def evaluate_dynamics(
             mask_t = _smoothstep(HIGH_BAND_MASK_START, 1.0, high_band)
             gain *= 1.0 - HIGH_BAND_MASK_MAX_REDUCTION * mask_t
 
-    density_level = (
-        _compute_density_level(rms, low_band) if config.enable_adaptive_density else 1.0
-    )
+    density_level = _compute_density_level(rms, low_band) if config.enable_adaptive_density else 1.0
     return DynamicFrame(
         gain=gain,
         density_level=density_level,
@@ -217,6 +215,7 @@ class OnePoleToneFilter:
     """Lightweight stateful stereo one-pole low-pass filter for spectral tone matching."""
 
     def __init__(self) -> None:
+        """Initialize stereo filter state."""
         self._state_l = 0.0
         self._state_r = 0.0
 

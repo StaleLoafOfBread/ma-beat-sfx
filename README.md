@@ -47,6 +47,11 @@ are required because `numpy` ships with Music Assistant.
 | `phase_offset_ms` | `0` | Sync offset (`-2000` to `2000` ms). **Positive values play hits earlier** relative to the track clock to compensate for downstream buffer delay; negative values delay hits. |
 | `master_gain_pct` | `70` | Overall output trim (`10` to `100`%) applied before the queue overlay volume. |
 | `enable_key_sync` | `true` | Tune harmonic synth layers (custom `key_sync: true` layers) to the track's detected musical key when available. |
+| `enable_dynamic_volume` | `true` | Match overlay level to track loudness (LUFS) and real-time energy (RMS), fading out during quiet intros, breakdowns, and fade-outs. |
+| `enable_vocal_ducking` | `true` | Gently lower overlay volume when vocals are active so effects stay out of the singer's way. |
+| `enable_adaptive_density` | `true` | Thin weak off-beat hits during quiet verses and bring in the full groove during energetic choruses. |
+| `enable_tone_match` | `true` | Warm bright effects on dark tracks using spectral centroid and trim high-end overlap during cymbal-heavy sections. |
+| `enable_humanization` | `true` | Add subtle per-hit pitch, velocity, stereo drift, and 4-bar phrase downbeat emphasis (keeping key-synced layers in tune). |
 | `untracked_behavior` | `silent` | `silent` fades out cleanly when a track has no BPM/beat analysis; `default_bpm` plays a steady grid using `default_bpm`. |
 | `default_bpm` | `120` | Tempo (`40` to `240` BPM) used when `untracked_behavior` is `default_bpm`. |
 | `custom_packs_dir` | `""` | Optional local read-only folder containing custom JSON and `.wav` sound packs. |
@@ -95,7 +100,7 @@ uv run --no-project --with numpy python scripts/render_demo.py \
   --pack sleigh_bells --bpm 120 --bars 8 --out sleigh_120.wav
 
 uv run --no-project --with numpy python scripts/render_demo.py \
-  --pack more_cowbell --bpm 112 --bars 8 --out cowbell_112.wav
+  --all --bpm 120 --bars 8
 
 uv run --no-project --with numpy python scripts/render_demo.py \
   --pack sleigh_bells --bpm 120 --mix-with input.wav --out mixed.wav

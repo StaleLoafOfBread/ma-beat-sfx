@@ -130,7 +130,7 @@ def test_phase_offset_shifts_hit_positions() -> None:
         description="Inline sharp-onset pack for phase-offset verification.",
         bpm_bounds=BpmBounds(min_bpm=75.0, max_bpm=145.0),
         humanize_ms=0.0,
-        source_dir=Path("."),
+        source_dir=Path(),
         layers=(
             LayerDef(
                 layer_type="synth",

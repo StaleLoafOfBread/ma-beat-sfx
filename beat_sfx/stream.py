@@ -92,7 +92,7 @@ def _accepts_positional_arg(fn: Callable[..., TrackTiming]) -> bool:
     """Return True if ``fn`` can be called with one positional ``stream_time_sec`` argument."""
     try:
         params = inspect.signature(fn).parameters.values()
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return False
     return any(
         p.kind

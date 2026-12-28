@@ -49,13 +49,6 @@ from .const import (
     MIN_ACCENT,
     MS_PER_SECOND,
     NORMALIZATION_CEILING,
-    SLEIGH_WARM_FREQUENCIES_HZ,
-    SLEIGH_WARM_GAINS,
-    SLEIGH_WARM_NUM_BELLS_MAX,
-    SLEIGH_WARM_NUM_BELLS_MIN,
-    SLEIGH_WARM_RADIUS_44K,
-    SLEIGH_WARM_SOUND_DECAY_44K,
-    SLEIGH_WARM_VARY_FACTOR,
     SLEIGH_MAX_TEMPO_SCALE,
     SLEIGH_MIN_TEMPO_SCALE,
     SLEIGH_PHISEM_COLLISION_SCALE,
@@ -68,6 +61,13 @@ from .const import (
     SLEIGH_PHISEM_SOUND_DECAY_44K,
     SLEIGH_PHISEM_VARY_FACTOR,
     SLEIGH_REFERENCE_BPM,
+    SLEIGH_WARM_FREQUENCIES_HZ,
+    SLEIGH_WARM_GAINS,
+    SLEIGH_WARM_NUM_BELLS_MAX,
+    SLEIGH_WARM_NUM_BELLS_MIN,
+    SLEIGH_WARM_RADIUS_44K,
+    SLEIGH_WARM_SOUND_DECAY_44K,
+    SLEIGH_WARM_VARY_FACTOR,
     WOODBLOCK_DECAY_MS,
     WOODBLOCK_DEFAULT_FREQ_HZ,
 )
@@ -150,8 +150,8 @@ def _phisem_resonate(  # noqa: PLR0913
     anchor_idx: int,
     num_bells: float,
     brightness: float,
-    rng: np.random.Generator,
     *,
+    rng: np.random.Generator,
     preset_freqs: tuple[float, ...] = SLEIGH_PHISEM_FREQUENCIES_HZ,
     preset_gains: tuple[float, ...] = SLEIGH_PHISEM_GAINS,
     radius_44k: float = SLEIGH_PHISEM_RADIUS_44K,
@@ -272,16 +272,17 @@ def render_sleigh_bells(
     if is_warm:
         # Two-stage decay: sharp initial drop (-6 dB in ~25 ms) into a long airy shimmer tail.
         energy[pre_samples:] = 0.58 * np.exp(-post_t / 0.028) + 0.42 * np.exp(-post_t / 0.145)
-        num_bells = SLEIGH_WARM_NUM_BELLS_MIN + (
-            SLEIGH_WARM_NUM_BELLS_MAX - SLEIGH_WARM_NUM_BELLS_MIN
-        ) * level
+        num_bells = (
+            SLEIGH_WARM_NUM_BELLS_MIN
+            + (SLEIGH_WARM_NUM_BELLS_MAX - SLEIGH_WARM_NUM_BELLS_MIN) * level
+        )
         rendered = _phisem_resonate(
             energy,
             sample_rate,
             pre_samples,
             num_bells,
             brightness,
-            gen,
+            rng=gen,
             preset_freqs=SLEIGH_WARM_FREQUENCIES_HZ,
             preset_gains=SLEIGH_WARM_GAINS,
             radius_44k=SLEIGH_WARM_RADIUS_44K,
@@ -292,10 +293,13 @@ def render_sleigh_bells(
     else:
         decay_sec = max(0.025, (tail_ms * 0.34) / MS_PER_SECOND)
         energy[pre_samples:] = np.exp(-post_t / decay_sec)
-        num_bells = SLEIGH_PHISEM_NUM_BELLS_MIN + (
-            SLEIGH_PHISEM_NUM_BELLS_MAX - SLEIGH_PHISEM_NUM_BELLS_MIN
-        ) * level
-        rendered = _phisem_resonate(energy, sample_rate, pre_samples, num_bells, brightness, gen)
+        num_bells = (
+            SLEIGH_PHISEM_NUM_BELLS_MIN
+            + (SLEIGH_PHISEM_NUM_BELLS_MAX - SLEIGH_PHISEM_NUM_BELLS_MIN) * level
+        )
+        rendered = _phisem_resonate(
+            energy, sample_rate, pre_samples, num_bells, brightness, rng=gen
+        )
 
     # Apply a smooth tail fade-out over the last 10 ms to avoid truncation clicks.
     fade_len = min(total_samples // 4, max(16, _ms_to_samples(10.0, sample_rate)))
@@ -406,7 +410,9 @@ def _render_cowbell(
     num_samples = max(1, _ms_to_samples(decay_ms * 2.2, sample_rate))
     t = np.arange(num_samples, dtype=np.float64) / float(sample_rate)
     low_hz = float(cfg.get("freq_low_hz", COWBELL_FREQ_LOW_HZ)) * float(gen.uniform(0.992, 1.008))
-    high_hz = float(cfg.get("freq_high_hz", COWBELL_FREQ_HIGH_HZ)) * float(gen.uniform(0.992, 1.008))
+    high_hz = float(cfg.get("freq_high_hz", COWBELL_FREQ_HIGH_HZ)) * float(
+        gen.uniform(0.992, 1.008)
+    )
     nyquist_limit = sample_rate * 0.45
 
     # Subtle initial pitch bend simulates the shell snapping slightly sharp under stick impact.
