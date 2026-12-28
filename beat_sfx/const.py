@@ -177,12 +177,12 @@ COWBELL_DECAY_MS: Final[float] = 175.0
 # Measured acoustic steel cowbell modes relative to freq_low_hz: (ratio, amp, decay_scale).
 COWBELL_SHELL_MODES: Final[tuple[tuple[float, float, float], ...]] = (
     (1.0, 1.00, 1.00),      # 640 Hz hollow fundamental (~47% energy)
-    (2.41, 0.28, 0.72),     # 1543 Hz low shell partial
-    (4.47, 0.74, 0.85),     # 2858 Hz dominant steel clang (~25% energy)
-    (6.93, 0.36, 0.62),     # 4437 Hz split upper mode A
-    (7.16, 0.44, 0.58),     # 4580 Hz split upper mode B (~22% combined 4-7 kHz)
-    (10.14, 0.14, 0.30),    # 6492 Hz steel shimmer
-    (10.83, 0.12, 0.26),    # 6932 Hz upper shimmer
+    (2.41, 0.34, 0.72),     # 1543 Hz low shell partial
+    (4.47, 1.05, 0.85),     # 2858 Hz dominant steel clang (~25% energy)
+    (6.93, 0.65, 0.62),     # 4437 Hz split upper mode A
+    (7.16, 0.78, 0.58),     # 4580 Hz split upper mode B (~22% combined 4-7 kHz)
+    (10.14, 0.20, 0.30),    # 6492 Hz steel shimmer
+    (10.83, 0.16, 0.26),    # 6932 Hz upper shimmer
 )
 COWBELL_STICK_CLICK_HZ: Final[float] = 2850.0
 COWBELL_STICK_DECAY_MS: Final[float] = 6.0
