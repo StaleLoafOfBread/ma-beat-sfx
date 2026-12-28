@@ -34,8 +34,8 @@
       "pan": 0.0,
       "gain": 0.34,
       "params": {
-        "base_f0_hz": 225,
-        "bass_boost": 0.90,
+        "base_f0_hz": 95,
+        "bass_boost": 0.70,
         "lowpass_hz": 1050
       }
     }

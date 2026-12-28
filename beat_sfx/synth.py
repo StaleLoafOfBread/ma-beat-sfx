@@ -769,7 +769,7 @@ def _render_ho_syllable(
     jitter = 1.0 + rng.normal(0.0, 0.002, size=total_n)
     phase = np.cumsum((pitch_curve * vibrato * jitter) / float(sample_rate)) % 1.0
 
-    # Rosenberg-style glottal pulse train with lip-radiation differentiation.
+    # Blend Rosenberg glottal pulse with a soft sawtooth for dense harmonics under 1 kHz.
     open_q = 0.52
     close_q = 0.12
     glottal = np.zeros(total_n, dtype=np.float64)
@@ -778,29 +778,22 @@ def _render_ho_syllable(
     glottal[m1] = 0.5 * (1.0 - np.cos(math.pi * phase[m1] / open_q))
     glottal[m2] = np.cos(0.5 * math.pi * (phase[m2] - open_q) / close_q)
     glottal = np.diff(glottal, prepend=glottal[0])
+    saw = 2.0 * phase - 1.0
+    source = 0.62 * glottal * 3.0 + 0.38 * saw
 
-    # Voicing envelope: fast rounded rise after the /h/ breath, long belly-laugh tail.
-    voice_env = np.ones(total_n, dtype=np.float64)
-    v_attack = min(total_n, max(1, _ms_to_samples(52.0, sample_rate)))
-    voice_start = max(0, breath_n - v_attack // 2)
-    voice_env[:voice_start] = 0.0
-    ramp_end = min(total_n, voice_start + v_attack)
-    if ramp_end > voice_start:
-        voice_env[voice_start:ramp_end] = np.linspace(0.0, 1.0, ramp_end - voice_start) ** 1.15
-    elapsed_v = np.maximum(0.0, t - (voice_start / float(sample_rate)))
-    decay_tau = max(0.14, (duration_ms * 0.58) / MS_PER_SECOND)
-    voice_env *= np.exp(-elapsed_v / decay_tau)
+    # Smooth rounded vowel envelope with gentle belly-laugh tremolo on longer holds.
+    sin_env = np.sin(math.pi * frac) ** 0.72
+    voice_env = sin_env.copy()
     if tremolo_depth > 0.0:
-        voice_env *= 1.0 + tremolo_depth * np.sin(_TWO_PI * 5.8 * elapsed_v)
-    tail_fade = min(total_n // 3, max(24, _ms_to_samples(55.0, sample_rate)))
+        voice_env *= 1.0 + tremolo_depth * np.sin(_TWO_PI * 5.8 * t)
+    tail_fade = min(total_n // 3, max(24, _ms_to_samples(45.0, sample_rate)))
     voice_env[-tail_fade:] *= 0.5 * (1.0 + np.cos(np.linspace(0.0, math.pi, tail_fade)))
 
-    # Soft aspirated /h/ onset breath plus faint continuous vocal breathiness.
-    breath_env = np.zeros(total_n, dtype=np.float64)
-    breath_env[:breath_n] = np.hanning(max(2, breath_n * 2))[:breath_n]
-    noise = rng.standard_normal(total_n) * (0.24 * breath_env + 0.025 * voice_env)
+    # Punchy aspirated /h/ breath burst at onset plus faint vocal breathiness.
+    breath_decay = np.exp(-t * 16.0)
+    noise = rng.standard_normal(total_n) * (0.34 * breath_decay + 0.024 * voice_env)
 
-    excitation = glottal * voice_env * 3.2 + noise
+    excitation = source * voice_env + noise
 
     # Cascade F1 -> F2 -> F3 -> F4 reproduces the booming H2 dominance at F1.
     vocal = excitation
@@ -881,36 +874,36 @@ def render_ho_ho_ho(
     syllables = [
         (
             0.0,
-            390.0,
-            (base_f0 * 1.15, base_f0 * 1.25, base_f0 * 0.99),
-            (585.0, 920.0, 2580.0, 3080.0),
-            (515.0, 850.0, 2595.0, 3115.0),
-            48.0,
-            0.04,
-            0.78,
+            380.0,
+            (base_f0 * 1.05, base_f0 * 1.12, base_f0 * 0.88),
+            (520.0, 920.0, 2450.0, 2950.0),
+            (470.0, 840.0, 2380.0, 2880.0),
+            55.0,
+            0.03,
+            0.85,
         ),
         (
-            480.0,
-            410.0,
-            (base_f0 * 0.97, base_f0 * 1.05, base_f0 * 0.88),
-            (485.0, 750.0, 2460.0, 3020.0),
-            (425.0, 645.0, 2460.0, 3000.0),
-            52.0,
-            0.05,
+            500.0,
+            380.0,
+            (base_f0 * 0.96, base_f0 * 1.02, base_f0 * 0.80),
+            (490.0, 880.0, 2400.0, 2900.0),
+            (440.0, 790.0, 2320.0, 2820.0),
+            55.0,
+            0.04,
             1.00,
         ),
         (
-            980.0,
-            920.0,
-            (base_f0 * 0.78, base_f0 * 0.92, base_f0 * 0.51),
-            (430.0, 795.0, 2450.0, 2790.0),
-            (370.0, 615.0, 2405.0, 2690.0),
-            62.0,
-            0.14,
-            0.90,
+            1020.0,
+            580.0,
+            (base_f0 * 0.84, base_f0 * 0.90, base_f0 * 0.64),
+            (460.0, 840.0, 2340.0, 2760.0),
+            (390.0, 700.0, 2240.0, 2650.0),
+            65.0,
+            0.10,
+            0.92,
         ),
     ]
-    total_ms = 2120.0
+    total_ms = 1720.0
     total_n = max(1, _ms_to_samples(total_ms, sample_rate))
     out = np.zeros(total_n, dtype=np.float64)
     for offset_ms, dur_ms, p_knots, f_start, f_end, breath_ms, trem, gain in syllables:
