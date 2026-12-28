@@ -416,35 +416,34 @@ def _render_cowbell(
     phase_scale = np.cumsum(pitch_env) / float(sample_rate)
 
     body = np.zeros(num_samples, dtype=np.float64)
-    # Two hollow-body fundamentals + slight beating pair create the dry metal box tone.
+    # Primary hollow-body fundamental + slight beating twin from shell asymmetry.
     for freq, amp, d_scale in (
-        (low_hz, 0.68, 1.00),
-        (high_hz, 0.78, 0.88),
-        (high_hz * 1.007, 0.32, 0.74),
+        (low_hz, 0.95, 1.00),
+        (high_hz, 0.28, 0.85),
     ):
         if freq < nyquist_limit:
             f_jitter = freq * float(gen.uniform(0.996, 1.004))
             body += (
                 amp
-                * float(gen.uniform(0.90, 1.10))
+                * float(gen.uniform(0.92, 1.08))
                 * np.exp(-t / (decay_sec * d_scale))
                 * np.sin(_TWO_PI * f_jitter * phase_scale)
             )
 
-    # Inharmonic upper shell modes carry the authentic steel clank (1.1-4.3 kHz).
+    # Measured inharmonic steel shell modes (1.5 kHz, 2.86 kHz clang, 4.4-4.6 kHz split pair).
     for ratio, amp, d_scale in COWBELL_SHELL_MODES[1:]:
-        freq = low_hz * ratio * float(gen.uniform(0.993, 1.007))
+        freq = low_hz * ratio * float(gen.uniform(0.994, 1.006))
         if freq < nyquist_limit:
             mode_tau = max(0.008, decay_sec * d_scale)
             body += (
                 amp
-                * float(gen.uniform(0.85, 1.15))
+                * float(gen.uniform(0.88, 1.12))
                 * np.exp(-t / mode_tau)
                 * np.sin(_TWO_PI * freq * phase_scale)
             )
 
-    # Harder steel nonlinearity on the initial impact adds natural upper-mid bite.
-    body = np.tanh(body * 1.35)
+    # Subtle steel nonlinearity without smearing into the empty 700-1500 Hz notch.
+    body = np.tanh(body * 0.95)
 
     # Wooden drumstick transient: sharp mid-high noise burst + resonant wood crack.
     stick_tau = max(0.002, COWBELL_STICK_DECAY_MS / MS_PER_SECOND)

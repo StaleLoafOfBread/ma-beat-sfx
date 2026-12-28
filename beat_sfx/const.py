@@ -171,25 +171,25 @@ DEFAULT_FM_RATIO: Final[float] = 2.76
 DEFAULT_FM_MOD_INDEX: Final[float] = 3.2
 DEFAULT_FM_MOD_DECAY_MS: Final[float] = 260.0
 DEFAULT_FM_DECAY_MS: Final[float] = 850.0
-COWBELL_FREQ_LOW_HZ: Final[float] = 545.0
-COWBELL_FREQ_HIGH_HZ: Final[float] = 815.0
-COWBELL_DECAY_MS: Final[float] = 145.0
-# Acoustic steel cowbell shell modes relative to freq_low_hz: (ratio, amp, decay_scale).
+COWBELL_FREQ_LOW_HZ: Final[float] = 640.0
+COWBELL_FREQ_HIGH_HZ: Final[float] = 644.5
+COWBELL_DECAY_MS: Final[float] = 175.0
+# Measured acoustic steel cowbell modes relative to freq_low_hz: (ratio, amp, decay_scale).
 COWBELL_SHELL_MODES: Final[tuple[tuple[float, float, float], ...]] = (
-    (1.0, 0.72, 1.00),
-    (2.05, 0.92, 0.76),    # ~1117 Hz steel bark
-    (2.52, 1.05, 0.68),    # ~1373 Hz classic rock clang
-    (3.56, 0.95, 0.50),    # ~1940 Hz bright stick/shell resonance
-    (4.81, 0.75, 0.36),    # ~2621 Hz metallic cut
-    (6.20, 0.52, 0.24),    # ~3379 Hz upper ring
-    (7.98, 0.32, 0.16),    # ~4349 Hz steel shimmer
+    (1.0, 1.00, 1.00),      # 640 Hz hollow fundamental (~47% energy)
+    (2.41, 0.28, 0.72),     # 1543 Hz low shell partial
+    (4.47, 0.74, 0.85),     # 2858 Hz dominant steel clang (~25% energy)
+    (6.93, 0.36, 0.62),     # 4437 Hz split upper mode A
+    (7.16, 0.44, 0.58),     # 4580 Hz split upper mode B (~22% combined 4-7 kHz)
+    (10.14, 0.14, 0.30),    # 6492 Hz steel shimmer
+    (10.83, 0.12, 0.26),    # 6932 Hz upper shimmer
 )
-COWBELL_STICK_CLICK_HZ: Final[float] = 2250.0
-COWBELL_STICK_DECAY_MS: Final[float] = 6.5
-COWBELL_STICK_MIX: Final[float] = 0.65
-COWBELL_NOISE_MIX: Final[float] = 0.42
-COWBELL_PITCH_ENV_PCT: Final[float] = 0.018
-COWBELL_PITCH_ENV_MS: Final[float] = 10.0
+COWBELL_STICK_CLICK_HZ: Final[float] = 2850.0
+COWBELL_STICK_DECAY_MS: Final[float] = 6.0
+COWBELL_STICK_MIX: Final[float] = 0.22
+COWBELL_NOISE_MIX: Final[float] = 0.18
+COWBELL_PITCH_ENV_PCT: Final[float] = 0.008
+COWBELL_PITCH_ENV_MS: Final[float] = 8.0
 WOODBLOCK_DEFAULT_FREQ_HZ: Final[float] = 920.0
 WOODBLOCK_DECAY_MS: Final[float] = 75.0
 

@@ -15,9 +15,9 @@
       "gain": 0.78,
       "params": {
         "preset": "cowbell",
-        "freq_low_hz": 545,
-        "freq_high_hz": 815,
-        "decay_ms": 145
+        "freq_low_hz": 640,
+        "freq_high_hz": 644.5,
+        "decay_ms": 175
       }
     }
   ]
