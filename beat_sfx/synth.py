@@ -416,11 +416,11 @@ def _render_cowbell(
     phase_scale = np.cumsum(pitch_env) / float(sample_rate)
 
     body = np.zeros(num_samples, dtype=np.float64)
-    # Two strong hollow-body fundamentals + slight beating pair create the classic steel tone.
+    # Two hollow-body fundamentals + slight beating pair create the dry metal box tone.
     for freq, amp, d_scale in (
-        (low_hz, 1.00, 1.00),
-        (high_hz, 0.88, 0.86),
-        (high_hz * 1.005, 0.30, 0.72),
+        (low_hz, 0.68, 1.00),
+        (high_hz, 0.78, 0.88),
+        (high_hz * 1.007, 0.32, 0.74),
     ):
         if freq < nyquist_limit:
             f_jitter = freq * float(gen.uniform(0.996, 1.004))
@@ -431,11 +431,11 @@ def _render_cowbell(
                 * np.sin(_TWO_PI * f_jitter * phase_scale)
             )
 
-    # Inharmonic upper shell modes decay progressively faster than the hollow body.
+    # Inharmonic upper shell modes carry the authentic steel clank (1.1-4.3 kHz).
     for ratio, amp, d_scale in COWBELL_SHELL_MODES[1:]:
         freq = low_hz * ratio * float(gen.uniform(0.993, 1.007))
         if freq < nyquist_limit:
-            mode_tau = max(0.006, decay_sec * d_scale)
+            mode_tau = max(0.008, decay_sec * d_scale)
             body += (
                 amp
                 * float(gen.uniform(0.85, 1.15))
@@ -443,18 +443,18 @@ def _render_cowbell(
                 * np.sin(_TWO_PI * freq * phase_scale)
             )
 
-    # Soft steel nonlinearity on the hard impact.
-    body = np.tanh(body * 0.95)
+    # Harder steel nonlinearity on the initial impact adds natural upper-mid bite.
+    body = np.tanh(body * 1.35)
 
-    # Wooden drumstick transient: short high-mid noise burst + resonant wood click.
-    stick_tau = max(0.0015, COWBELL_STICK_DECAY_MS / MS_PER_SECOND)
+    # Wooden drumstick transient: sharp mid-high noise burst + resonant wood crack.
+    stick_tau = max(0.002, COWBELL_STICK_DECAY_MS / MS_PER_SECOND)
     stick_env = np.exp(-t / stick_tau)
     stick_hz = COWBELL_STICK_CLICK_HZ * float(gen.uniform(0.96, 1.04))
     stick_click = np.sin(_TWO_PI * stick_hz * t) * stick_env
-    noise_low = 1800.0 * float(gen.uniform(0.92, 1.08))
-    noise_high = 6200.0 * float(gen.uniform(0.92, 1.08))
+    noise_low = 2000.0 * float(gen.uniform(0.92, 1.08))
+    noise_high = 8200.0 * float(gen.uniform(0.92, 1.08))
     noise_burst = _bandpass_noise(num_samples, sample_rate, noise_low, noise_high, gen) * np.exp(
-        -t / (stick_tau * 1.6)
+        -t / (stick_tau * 1.8)
     )
     stick_mix = COWBELL_STICK_MIX * float(gen.uniform(0.80, 1.20))
     noise_mix = COWBELL_NOISE_MIX * float(gen.uniform(0.75, 1.25))

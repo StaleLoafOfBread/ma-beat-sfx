@@ -16,8 +16,8 @@
       "params": {
         "preset": "cowbell",
         "freq_low_hz": 545,
-        "freq_high_hz": 810,
-        "decay_ms": 210
+        "freq_high_hz": 815,
+        "decay_ms": 145
       }
     }
   ]
