@@ -158,7 +158,7 @@ SLEIGH_KAWAI_FREQUENCIES_HZ: Final[tuple[float, ...]] = (
     10091.0,
     13224.0,
 )
-SLEIGH_KAWAI_GAINS: Final[tuple[float, ...]] = (1.65, 0.58, 0.36, 0.56, 0.72, 0.22)
+SLEIGH_KAWAI_GAINS: Final[tuple[float, ...]] = (0.70, 0.65, 0.45, 0.90, 1.35, 0.55)
 SLEIGH_KAWAI_RADIUS_44K: Final[float] = 0.9962
 SLEIGH_KAWAI_SOUND_DECAY_44K: Final[float] = 0.985
 SLEIGH_KAWAI_VARY_FACTOR: Final[float] = 0.018
