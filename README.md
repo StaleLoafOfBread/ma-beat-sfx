@@ -9,9 +9,6 @@ synthesis and optional user-supplied `.wav` sample packs.
 | ID | Name | Description |
 | --- | --- | --- |
 | `sleigh_bells` | Sleigh Bells | Warm, resonant sleigh bells on eighth notes with accented beats 1 and 3. |
-| `more_cowbell` | More Cowbell | Metallic dual-tone cowbell groove on quarter notes. |
-| `ho_ho_ho` | Ho Ho Ho! | Warm, bass-boosted 'Ho Ho Ho!' laugh on phrase downbeats (beat 1 every 4 bars). |
-| `holiday_cheer` | Holiday Cheer | Warm sleigh bells layered with a bass-boosted 'Ho Ho Ho!' on major phrase drops (beat 1 every 8 bars). |
 
 ## Installation
 

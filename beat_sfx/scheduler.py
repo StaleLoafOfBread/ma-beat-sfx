@@ -27,12 +27,10 @@ from .const import (
     DYNAMICS_SMOOTH_RELEASE_MS,
     ENGINE_DRUM_808,
     ENGINE_FM_BELL,
-    ENGINE_HO_HO_HO,
     ENGINE_NOISE_BED,
     ENGINE_OSC_ADSR,
     ENGINE_SLEIGH_BELLS,
     FADE_RAMP_MS,
-    HO_POOL_SIZE,
     HUMANIZE_PAN_DRIFT,
     HUMANIZE_PITCH_PCT,
     HUMANIZE_VELOCITY_PCT,
@@ -62,7 +60,6 @@ from .synth import (
     NoiseBedGenerator,
     render_drum_808,
     render_fm_bell,
-    render_ho_ho_ho,
     render_osc_adsr,
     render_sleigh_bell_pool,
 )
@@ -523,13 +520,6 @@ def _build_layer_bank(  # noqa: PLR0913
             for _ in range(DEFAULT_DRUM_POOL_SIZE)
         )
         return LayerBank(accent_pool=accent_pool, normal_pool=normal_pool)
-
-    if layer.engine == ENGINE_HO_HO_HO:
-        accent_pool = tuple(
-            render_ho_ho_ho(sample_rate, accent=1.0, params=layer.params, rng=rng)
-            for _ in range(HO_POOL_SIZE)
-        )
-        return LayerBank(accent_pool=accent_pool, normal_pool=accent_pool)
 
     # Pre-render a varied round-robin pool for unpitched FM bells, cowbells, and woodblocks.
     if layer.engine == ENGINE_FM_BELL and not layer.key_sync:

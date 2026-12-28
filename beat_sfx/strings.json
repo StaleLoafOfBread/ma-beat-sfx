@@ -58,18 +58,6 @@
       "sleigh_bells": {
         "name": "Sleigh Bells",
         "description": "Warm, resonant sleigh bells on eighth notes with accented beats 1 and 3."
-      },
-      "more_cowbell": {
-        "name": "More Cowbell",
-        "description": "Metallic dual-tone cowbell groove on quarter notes."
-      },
-      "ho_ho_ho": {
-        "name": "Ho Ho Ho!",
-        "description": "Warm, bass-boosted 'Ho Ho Ho!' laugh on phrase downbeats (beat 1 every 4 bars)."
-      },
-      "holiday_cheer": {
-        "name": "Holiday Cheer",
-        "description": "Warm sleigh bells layered with a bass-boosted 'Ho Ho Ho!' on major phrase drops (beat 1 every 8 bars)."
       }
     }
   }

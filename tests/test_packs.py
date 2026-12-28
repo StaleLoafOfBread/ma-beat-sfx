@@ -13,9 +13,6 @@ from beat_sfx.packs import load_packs, load_wav_sample
 
 EXPECTED_BUILTIN_PACKS = {
     "sleigh_bells",
-    "more_cowbell",
-    "ho_ho_ho",
-    "holiday_cheer",
 }
 
 
