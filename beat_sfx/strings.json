@@ -59,10 +59,6 @@
         "name": "Sleigh Bells",
         "description": "Synthesized sleigh bells on eighth notes with accented beats 1 and 3."
       },
-      "festive_chimes": {
-        "name": "Sleigh Bells + Chimes (In Key)",
-        "description": "Synthesized sleigh bells paired with key-matched FM chimes."
-      },
       "more_cowbell": {
         "name": "More Cowbell",
         "description": "Metallic dual-tone cowbell groove on quarter notes."

@@ -9,7 +9,6 @@ synthesis and optional user-supplied `.wav` sample packs.
 | ID | Name | Description |
 | --- | --- | --- |
 | `sleigh_bells` | Sleigh Bells | Synthesized sleigh bells on eighth notes with accented beats 1 and 3. |
-| `festive_chimes` | Sleigh Bells + Chimes (In Key) | Synthesized sleigh bells paired with key-matched FM chimes. |
 | `more_cowbell` | More Cowbell | Metallic dual-tone cowbell groove on quarter notes. |
 
 ## Installation
@@ -48,7 +47,7 @@ are required because `numpy` ships with Music Assistant.
 | --- | --- | --- |
 | `phase_offset_ms` | `0` | Sync offset (`-2000` to `2000` ms). **Positive values play hits earlier** relative to the track clock to compensate for downstream buffer delay; negative values delay hits. |
 | `master_gain_pct` | `70` | Overall output trim (`10` to `100`%) applied before the queue overlay volume. |
-| `enable_key_sync` | `true` | Tune harmonic synth layers (`festive_chimes`, custom `key_sync: true` layers) to the track's detected musical key when available. |
+| `enable_key_sync` | `true` | Tune harmonic synth layers (custom `key_sync: true` layers) to the track's detected musical key when available. |
 | `untracked_behavior` | `silent` | `silent` fades out cleanly when a track has no BPM/beat analysis; `default_bpm` plays a steady grid using `default_bpm`. |
 | `default_bpm` | `120` | Tempo (`40` to `240` BPM) used when `untracked_behavior` is `default_bpm`. |
 | `custom_packs_dir` | `""` | Optional local read-only folder containing custom JSON and `.wav` sound packs. |
@@ -97,7 +96,7 @@ uv run --no-project --with numpy python scripts/render_demo.py \
   --pack sleigh_bells --bpm 120 --bars 8 --out sleigh_120.wav
 
 uv run --no-project --with numpy python scripts/render_demo.py \
-  --pack festive_chimes --bpm 112 --key "G minor" --bars 8 --out chimes_gm.wav
+  --pack more_cowbell --bpm 112 --bars 8 --out cowbell_112.wav
 
 uv run --no-project --with numpy python scripts/render_demo.py \
   --pack sleigh_bells --bpm 120 --mix-with input.wav --out mixed.wav
