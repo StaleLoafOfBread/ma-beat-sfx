@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from beat_sfx.const import (
+from .const import (
     ACCENT_THRESHOLD,
     DEFAULT_BEATS_PER_BAR,
     DEFAULT_BPM,
@@ -34,9 +34,9 @@ from beat_sfx.const import (
     UNTRACKED_DEFAULT_BPM,
     UNTRACKED_SILENT,
 )
-from beat_sfx.music_theory import degree_to_hz
-from beat_sfx.packs import load_wav_sample
-from beat_sfx.synth import (
+from .music_theory import degree_to_hz
+from .packs import load_wav_sample
+from .synth import (
     NoiseBedGenerator,
     render_drum_808,
     render_fm_bell,
@@ -47,8 +47,8 @@ from beat_sfx.synth import (
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
-    from beat_sfx.models import BpmBounds, LayerDef, MusicalKey, PackDefinition, RenderBuffer
-    from beat_sfx.models import TrackTiming as TrackTimingModel
+    from .models import BpmBounds, LayerDef, MusicalKey, PackDefinition, RenderBuffer
+    from .models import TrackTiming as TrackTimingModel
 
 VoiceBankKey = tuple[str, float | None, "MusicalKey | None", bool]
 

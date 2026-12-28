@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from beat_sfx.const import (
+from .const import (
     A4_HZ,
     DEFAULT_OCTAVE,
     MIDI_A4,
@@ -12,7 +12,7 @@ from beat_sfx.const import (
     MIDI_MIN,
     SEMITONES_PER_OCTAVE,
 )
-from beat_sfx.models import MusicalKey
+from .models import MusicalKey
 
 _PITCH_CLASSES: dict[str, int] = {
     "C": 0,

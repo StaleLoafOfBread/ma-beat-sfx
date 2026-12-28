@@ -289,19 +289,23 @@ class BeatSfxProvider(MusicProvider):
         item.metadata.description = pack.description
         return item
 
+    def _config_float(self, key: str, default: float) -> float:
+        """Read a numeric config entry safely, falling back to ``default``."""
+        raw = self.config.get_value(key)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            return default
+        return float(raw)
+
     def _scheduler_config(self) -> SchedulerConfig:
         """Build the latest :class:`SchedulerConfig` snapshot from provider settings."""
-        gain_pct = int(self.config.get_value(CONF_MASTER_GAIN_PCT) or DEFAULT_MASTER_GAIN_PCT)
-        phase_offset_ms = float(
-            self.config.get_value(CONF_PHASE_OFFSET_MS) or DEFAULT_PHASE_OFFSET_MS
-        )
-        enable_key_sync = bool(
-            self.config.get_value(CONF_ENABLE_KEY_SYNC)
-            if self.config.get_value(CONF_ENABLE_KEY_SYNC) is not None
-            else DEFAULT_ENABLE_KEY_SYNC
+        gain_pct = self._config_float(CONF_MASTER_GAIN_PCT, float(DEFAULT_MASTER_GAIN_PCT))
+        phase_offset_ms = self._config_float(CONF_PHASE_OFFSET_MS, float(DEFAULT_PHASE_OFFSET_MS))
+        raw_key_sync = self.config.get_value(CONF_ENABLE_KEY_SYNC)
+        enable_key_sync = (
+            raw_key_sync if isinstance(raw_key_sync, bool) else DEFAULT_ENABLE_KEY_SYNC
         )
         untracked = str(self.config.get_value(CONF_UNTRACKED_BEHAVIOR) or UNTRACKED_SILENT)
-        default_bpm = float(self.config.get_value(CONF_DEFAULT_BPM) or DEFAULT_BPM)
+        default_bpm = self._config_float(CONF_DEFAULT_BPM, float(DEFAULT_BPM))
         return SchedulerConfig(
             sample_rate=DEFAULT_SAMPLE_RATE,
             master_gain=max(0.0, min(1.0, gain_pct / 100.0)),

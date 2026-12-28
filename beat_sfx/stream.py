@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from beat_sfx.const import (
+from .const import (
     CHUNK_DURATION_MS,
     DEFAULT_BIT_DEPTH,
     DEFAULT_CHANNELS,
@@ -24,10 +24,10 @@ from beat_sfx.const import (
     STREAM_LEAD_CHUNKS,
     WAV_STREAM_UNKNOWN_SIZE,
 )
-from beat_sfx.scheduler import PackScheduler, SchedulerConfig, VoiceBankKey, build_voice_bank
+from .scheduler import PackScheduler, SchedulerConfig, VoiceBankKey, build_voice_bank
 
 if TYPE_CHECKING:
-    from beat_sfx.models import PackDefinition, TrackTiming
+    from .models import PackDefinition, TrackTiming
 
 
 def build_streaming_wav_header(

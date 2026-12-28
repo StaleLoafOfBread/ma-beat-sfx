@@ -14,7 +14,7 @@ import numpy as np
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
-from beat_sfx.const import (
+from .const import (
     CUSTOM_PACK_ID_PREFIX,
     DEFAULT_OCTAVE,
     INT24_SIGN_BIT,
@@ -41,7 +41,7 @@ from beat_sfx.const import (
     WAV_FLOAT_FORMAT_TAG,
     WAV_PCM_FORMAT_TAG,
 )
-from beat_sfx.models import BpmBounds, LayerDef, PackDefinition, RenderBuffer
+from .models import BpmBounds, LayerDef, PackDefinition, RenderBuffer
 
 LOGGER = logging.getLogger(__name__)
 BUILTIN_PACKS_DIR = Path(__file__).parent / "packs"

@@ -10,7 +10,7 @@ import numpy as np
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
-from beat_sfx.const import (
+from .const import (
     COWBELL_DECAY_MS,
     COWBELL_FREQ_HIGH_HZ,
     COWBELL_FREQ_LOW_HZ,
@@ -56,7 +56,7 @@ from beat_sfx.const import (
     WOODBLOCK_DECAY_MS,
     WOODBLOCK_DEFAULT_FREQ_HZ,
 )
-from beat_sfx.models import RenderBuffer
+from .models import RenderBuffer
 
 _TWO_PI = 2.0 * math.pi
 _MIN_EPS = 1e-6
