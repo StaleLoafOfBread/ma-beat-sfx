@@ -49,20 +49,13 @@ from .const import (
     MIN_ACCENT,
     MS_PER_SECOND,
     NORMALIZATION_CEILING,
-    SLEIGH_KAWAI_FREQUENCIES_HZ,
-    SLEIGH_KAWAI_GAINS,
-    SLEIGH_KAWAI_NUM_BELLS_MAX,
-    SLEIGH_KAWAI_NUM_BELLS_MIN,
-    SLEIGH_KAWAI_RADIUS_44K,
-    SLEIGH_KAWAI_SOUND_DECAY_44K,
-    SLEIGH_KAWAI_VARY_FACTOR,
-    SLEIGH_KAWAI_FREQUENCIES_HZ,
-    SLEIGH_KAWAI_GAINS,
-    SLEIGH_KAWAI_NUM_BELLS_MAX,
-    SLEIGH_KAWAI_NUM_BELLS_MIN,
-    SLEIGH_KAWAI_RADIUS_44K,
-    SLEIGH_KAWAI_SOUND_DECAY_44K,
-    SLEIGH_KAWAI_VARY_FACTOR,
+    SLEIGH_WARM_FREQUENCIES_HZ,
+    SLEIGH_WARM_GAINS,
+    SLEIGH_WARM_NUM_BELLS_MAX,
+    SLEIGH_WARM_NUM_BELLS_MIN,
+    SLEIGH_WARM_RADIUS_44K,
+    SLEIGH_WARM_SOUND_DECAY_44K,
+    SLEIGH_WARM_VARY_FACTOR,
     SLEIGH_MAX_TEMPO_SCALE,
     SLEIGH_MIN_TEMPO_SCALE,
     SLEIGH_PHISEM_COLLISION_SCALE,
@@ -275,12 +268,12 @@ def render_sleigh_bells(
     energy[:pre_samples] = 0.06 + 0.94 * (ramp_x**2.0)
     post_len = total_samples - pre_samples
     post_t = np.arange(post_len, dtype=np.float64) / float(sample_rate)
-    is_kawai = str(cfg.get("preset", "")).lower() == "kawai"
-    if is_kawai:
+    is_warm = str(cfg.get("preset", "")).lower() == "warm"
+    if is_warm:
         # Two-stage decay: sharp initial drop (-6 dB in ~25 ms) into a long airy shimmer tail.
         energy[pre_samples:] = 0.58 * np.exp(-post_t / 0.028) + 0.42 * np.exp(-post_t / 0.145)
-        num_bells = SLEIGH_KAWAI_NUM_BELLS_MIN + (
-            SLEIGH_KAWAI_NUM_BELLS_MAX - SLEIGH_KAWAI_NUM_BELLS_MIN
+        num_bells = SLEIGH_WARM_NUM_BELLS_MIN + (
+            SLEIGH_WARM_NUM_BELLS_MAX - SLEIGH_WARM_NUM_BELLS_MIN
         ) * level
         rendered = _phisem_resonate(
             energy,
@@ -289,11 +282,11 @@ def render_sleigh_bells(
             num_bells,
             brightness,
             gen,
-            preset_freqs=SLEIGH_KAWAI_FREQUENCIES_HZ,
-            preset_gains=SLEIGH_KAWAI_GAINS,
-            radius_44k=SLEIGH_KAWAI_RADIUS_44K,
-            sound_decay_44k=SLEIGH_KAWAI_SOUND_DECAY_44K,
-            vary_factor=SLEIGH_KAWAI_VARY_FACTOR,
+            preset_freqs=SLEIGH_WARM_FREQUENCIES_HZ,
+            preset_gains=SLEIGH_WARM_GAINS,
+            radius_44k=SLEIGH_WARM_RADIUS_44K,
+            sound_decay_44k=SLEIGH_WARM_SOUND_DECAY_44K,
+            vary_factor=SLEIGH_WARM_VARY_FACTOR,
             skip_eq=True,
         )
     else:

@@ -57,11 +57,7 @@
     "sound_effect": {
       "sleigh_bells": {
         "name": "Sleigh Bells",
-        "description": "Synthesized sleigh bells on eighth notes with accented beats 1 and 3."
-      },
-      "sleigh_bells_kawai": {
-        "name": "Sleigh Bells (Kawai)",
-        "description": "Warm, resonant Kawai-style sleigh bells with a strong 2.5 kHz body and 10 kHz sparkle tail."
+        "description": "Warm, resonant sleigh bells on eighth notes with accented beats 1 and 3."
       },
       "more_cowbell": {
         "name": "More Cowbell",

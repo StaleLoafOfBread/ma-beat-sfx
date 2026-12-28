@@ -149,8 +149,8 @@ SLEIGH_PHISEM_SOUND_DECAY_44K: Final[float] = 0.97
 SLEIGH_PHISEM_VARY_FACTOR: Final[float] = 0.035
 SLEIGH_PHISEM_NUM_BELLS_MIN: Final[float] = 20.0
 SLEIGH_PHISEM_NUM_BELLS_MAX: Final[float] = 36.0
-# Acoustic Kawai-style sleigh bell PhISEM preset (matched to measured bell spectrum).
-SLEIGH_KAWAI_FREQUENCIES_HZ: Final[tuple[float, ...]] = (
+# Warm resonant sleigh bell PhISEM preset (strong 2.5 kHz body and 10 kHz sparkle tail).
+SLEIGH_WARM_FREQUENCIES_HZ: Final[tuple[float, ...]] = (
     2512.0,
     5071.0,
     6522.0,
@@ -158,12 +158,12 @@ SLEIGH_KAWAI_FREQUENCIES_HZ: Final[tuple[float, ...]] = (
     10091.0,
     13224.0,
 )
-SLEIGH_KAWAI_GAINS: Final[tuple[float, ...]] = (0.70, 0.65, 0.45, 0.90, 1.35, 0.55)
-SLEIGH_KAWAI_RADIUS_44K: Final[float] = 0.9962
-SLEIGH_KAWAI_SOUND_DECAY_44K: Final[float] = 0.985
-SLEIGH_KAWAI_VARY_FACTOR: Final[float] = 0.018
-SLEIGH_KAWAI_NUM_BELLS_MIN: Final[float] = 16.0
-SLEIGH_KAWAI_NUM_BELLS_MAX: Final[float] = 28.0
+SLEIGH_WARM_GAINS: Final[tuple[float, ...]] = (0.70, 0.65, 0.45, 0.90, 1.35, 0.55)
+SLEIGH_WARM_RADIUS_44K: Final[float] = 0.9962
+SLEIGH_WARM_SOUND_DECAY_44K: Final[float] = 0.985
+SLEIGH_WARM_VARY_FACTOR: Final[float] = 0.018
+SLEIGH_WARM_NUM_BELLS_MIN: Final[float] = 16.0
+SLEIGH_WARM_NUM_BELLS_MAX: Final[float] = 28.0
 
 # FM bell and classic percussion presets.
 DEFAULT_FM_FREQ_HZ: Final[float] = 523.25
