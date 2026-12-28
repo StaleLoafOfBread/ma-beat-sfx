@@ -31,10 +31,14 @@ from .const import (
     MIN_HUMANIZE_MS,
     MIN_PAN,
     MIN_SUBDIVISION,
+    MS_PER_SECOND,
+    NORMALIZATION_CEILING,
     PACK_SCHEMA_VERSION,
     PCM_16_SCALE,
     PCM_24_SCALE,
     PCM_32_SCALE,
+    SAMPLE_AUTO_ANCHOR_RMS_MS,
+    SAMPLE_AUTO_ANCHOR_WINDOW_MS,
     VALID_LAYER_TYPES,
     VALID_SYNTH_ENGINES,
     WAV_EXTENSIBLE_FORMAT_TAG,
@@ -143,20 +147,64 @@ def load_pack_file(path: Path, *, is_custom: bool = False) -> PackDefinition:
     )
 
 
-def load_wav_sample(path: Path, target_sample_rate: int) -> RenderBuffer:
+def _detect_sample_anchor(samples: NDArray[np.float32], sample_rate: int) -> int:
+    """Locate the perceptual onset (50% of peak RMS in the opening window) in samples."""
+    if samples.size == 0 or sample_rate <= 0:
+        return 0
+    mono = np.mean(samples, axis=1) if samples.ndim > 1 else samples
+    window_len = min(
+        mono.size,
+        max(1, round(SAMPLE_AUTO_ANCHOR_WINDOW_MS * sample_rate / MS_PER_SECOND)),
+    )
+    rms_len = min(
+        window_len,
+        max(1, round(SAMPLE_AUTO_ANCHOR_RMS_MS * sample_rate / MS_PER_SECOND)),
+    )
+    opening = mono[:window_len].astype(np.float64)
+    sq = opening * opening
+    kernel = np.ones(rms_len, dtype=np.float64) / float(rms_len)
+    rms = np.sqrt(np.convolve(sq, kernel, mode="same"))
+    peak_idx = int(np.argmax(rms))
+    peak_val = float(rms[peak_idx])
+    if peak_val <= 1e-6:
+        return 0
+    threshold = 0.5 * peak_val
+    anchor = peak_idx
+    while anchor > 0 and float(rms[anchor - 1]) >= threshold:
+        anchor -= 1
+    return anchor
+
+
+def load_wav_sample(
+    path: Path, target_sample_rate: int, *, anchor_ms: float | None = None
+) -> RenderBuffer:
     """
-    Decode a WAV file (PCM 16/24/32-bit or IEEE float32) and resample to ``target_sample_rate``.
+    Decode, resample, peak-normalize, and auto-anchor a WAV file.
 
     Uses only Python's standard library and NumPy (no ``scipy`` or ``soundfile`` dependency).
 
     :param path: Path to the WAV file on disk.
     :param target_sample_rate: Engine sample rate in Hz.
+    :param anchor_ms: Optional explicit beat anchor offset in milliseconds.
     :raises ValueError: If the WAV encoding or format is unsupported.
     """
     raw_bytes = path.read_bytes()
     samples, src_rate = _decode_wav_bytes(raw_bytes)
     resampled = _resample_audio(samples, src_rate, target_sample_rate)
-    return RenderBuffer(samples=resampled, sample_rate=target_sample_rate)
+    peak = float(np.max(np.abs(resampled))) if resampled.size else 0.0
+    if peak > 1e-4:
+        resampled = np.asarray(resampled * (NORMALIZATION_CEILING / peak), dtype=np.float32)
+    if anchor_ms is not None:
+        anchor_offset = max(
+            0, min(resampled.shape[0] - 1, round(anchor_ms * target_sample_rate / MS_PER_SECOND))
+        ) if resampled.shape[0] > 0 else 0
+    else:
+        anchor_offset = _detect_sample_anchor(resampled, target_sample_rate)
+    return RenderBuffer(
+        samples=resampled,
+        sample_rate=target_sample_rate,
+        anchor_offset_samples=anchor_offset,
+    )
 
 
 def _require_non_empty_str(obj: dict[str, Any], key: str) -> str:
@@ -209,12 +257,15 @@ def _parse_layer(raw: Any, pack_dir: Path) -> LayerDef:
         return _parse_synth_layer(raw, (subdivision, pattern, pan, gain, key_sync, notes, octave))
 
     accent_paths, normal_paths = _parse_sample_paths(raw, pack_dir)
+    raw_params = raw.get("params")
+    params = dict(raw_params) if isinstance(raw_params, dict) else {}
     return LayerDef(
         layer_type=LAYER_TYPE_SAMPLE,
         subdivision=subdivision,
         pattern=pattern,
         pan=pan,
         gain=gain,
+        params=params,
         accent_samples=accent_paths,
         normal_samples=normal_paths,
     )

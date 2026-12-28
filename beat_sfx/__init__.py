@@ -35,6 +35,8 @@ from music_assistant_models.streamdetails import StreamDetails
 from music_assistant.models.music_provider import MusicProvider
 
 from .const import (
+    ANALYSIS_MAX_RETRIES,
+    ANALYSIS_RETRY_INTERVAL_SEC,
     CONF_CUSTOM_PACKS_DIR,
     CONF_DEFAULT_BPM,
     CONF_ENABLE_KEY_SYNC,
@@ -100,6 +102,7 @@ class BeatSfxProvider(MusicProvider):
 
     _packs: dict[str, PackDefinition]
     _analysis_cache: dict[str, AudioAnalysisData | None]
+    _analysis_retry_after: dict[str, tuple[float, int]]
     _analysis_inflight: set[str]
     _analysis_tasks: set[asyncio.Task[None]]
     _unregister_handles: list[Callable[[], None]]
@@ -168,6 +171,7 @@ class BeatSfxProvider(MusicProvider):
         custom_dir = str(self.config.get_value(CONF_CUSTOM_PACKS_DIR) or "").strip() or None
         self._packs = await asyncio.to_thread(load_packs, custom_dir)
         self._analysis_cache = {}
+        self._analysis_retry_after = {}
         self._analysis_inflight = set()
         self._analysis_tasks = set()
         self._unregister_handles = []
@@ -218,6 +222,7 @@ class BeatSfxProvider(MusicProvider):
             unregister()
         self._unregister_handles.clear()
         self._analysis_cache.clear()
+        self._analysis_retry_after.clear()
         await super().unload(is_removed)
 
     async def get_sound_effect(self, prov_sound_effect_id: str) -> SoundEffect:
@@ -326,6 +331,8 @@ class BeatSfxProvider(MusicProvider):
         if not self._queue_uses_provider(queue):
             return
         self._ensure_analysis_requested(queue.current_item)
+        if queue.next_item is not None:
+            self._ensure_analysis_requested(queue.next_item)
 
     def _queue_uses_provider(self, queue: PlayerQueue) -> bool:
         """Return ``True`` when ``queue`` has an overlay source belonging to this provider."""
@@ -346,14 +353,22 @@ class BeatSfxProvider(MusicProvider):
         return None
 
     def _ensure_analysis_requested(self, item: QueueItem) -> None:
-        """Fetch stored audio analysis in the background if not yet cached."""
+        """Fetch stored audio analysis in the background, retrying while analysis runs."""
         identity = self._extract_track_identity(item)
         if identity is None or identity[2] != MediaType.TRACK:
             return
         item_id, provider_key, media_type = identity
         cache_key = f"{provider_key}:{item_id}"
-        if cache_key in self._analysis_cache or cache_key in self._analysis_inflight:
+        if cache_key in self._analysis_inflight:
             return
+        cached = self._analysis_cache.get(cache_key)
+        if cached is not None and cached.beats:
+            return
+        retry_state = self._analysis_retry_after.get(cache_key)
+        if retry_state is not None:
+            retry_at, attempts = retry_state
+            if attempts >= ANALYSIS_MAX_RETRIES or time.monotonic() < retry_at:
+                return
         self._analysis_inflight.add(cache_key)
         task = asyncio.create_task(
             self._fetch_audio_analysis(cache_key, item_id, provider_key, media_type)
@@ -378,10 +393,24 @@ class BeatSfxProvider(MusicProvider):
             if len(self._analysis_cache) >= _MAX_ANALYSIS_CACHE_ENTRIES:
                 oldest_key = next(iter(self._analysis_cache))
                 self._analysis_cache.pop(oldest_key, None)
+                self._analysis_retry_after.pop(oldest_key, None)
             self._analysis_cache[cache_key] = analysis
+            if analysis is not None and analysis.beats:
+                self._analysis_retry_after.pop(cache_key, None)
+            else:
+                attempts = self._analysis_retry_after.get(cache_key, (0.0, 0))[1] + 1
+                self._analysis_retry_after[cache_key] = (
+                    time.monotonic() + ANALYSIS_RETRY_INTERVAL_SEC,
+                    attempts,
+                )
         except Exception:
             self.logger.debug("Audio analysis lookup failed for %s", cache_key, exc_info=True)
             self._analysis_cache[cache_key] = None
+            attempts = self._analysis_retry_after.get(cache_key, (0.0, 0))[1] + 1
+            self._analysis_retry_after[cache_key] = (
+                time.monotonic() + ANALYSIS_RETRY_INTERVAL_SEC,
+                attempts,
+            )
         finally:
             self._analysis_inflight.discard(cache_key)
 
@@ -401,19 +430,51 @@ class BeatSfxProvider(MusicProvider):
                 fallback = queue
         return fallback
 
-    def _resolve_timing_for_pack(self, pack_id: str) -> TrackTiming:
+    def _resolve_timing_for_pack(
+        self, pack_id: str, stream_time_sec: float | None = None
+    ) -> TrackTiming:
         """Build a live :class:`TrackTiming` snapshot for ``pack_id``."""
         queue = self._find_matching_queue(pack_id)
         if queue is None or queue.current_item is None:
             return TrackTiming(track_key="", is_playing=False)
 
         item = queue.current_item
-        self._ensure_analysis_requested(item)
-
+        playback_speed = float(queue.playback_speed or 1.0)
         elapsed_sec = float(queue.elapsed_time)
         if queue.state == PlaybackState.PLAYING:
             delta = max(0.0, time.time() - queue.elapsed_time_last_updated)
-            elapsed_sec += delta * float(queue.playback_speed or 1.0)
+            elapsed_sec += delta * playback_speed
+
+        # Lock directly to the flow stream's sample timeline when available so Sendspin/FFmpeg
+        # buffering ahead of wallclock never desyncs overlay beats from the main audio in amix.
+        if stream_time_sec is not None:
+            pq_data = self.mass.player_queues.queue_data_or_none(queue.queue_id)
+            flow_log = getattr(pq_data, "flow_mode_stream_log", None)
+            if flow_log:
+                cumulative = 0.0
+                chosen = flow_log[-1]
+                for entry in flow_log:
+                    if entry.seconds_streamed is None:
+                        chosen = entry
+                        break
+                    entry_dur = float(entry.seconds_streamed)
+                    if stream_time_sec < cumulative + entry_dur:
+                        chosen = entry
+                        break
+                    cumulative += entry_dur
+                resolved_item = self.mass.player_queues.get_item(
+                    queue.queue_id, chosen.queue_item_id
+                )
+                if resolved_item is not None:
+                    item = resolved_item
+                elapsed_sec = (
+                    float(chosen.seek_position or 0.0)
+                    + max(0.0, stream_time_sec - cumulative) * playback_speed
+                )
+
+        self._ensure_analysis_requested(item)
+        if queue.next_item is not None:
+            self._ensure_analysis_requested(queue.next_item)
 
         identity = self._extract_track_identity(item)
         analysis = None
@@ -428,7 +489,7 @@ class BeatSfxProvider(MusicProvider):
                 track_key=track_key,
                 elapsed_sec=elapsed_sec,
                 is_playing=queue.state == PlaybackState.PLAYING,
-                playback_speed=float(queue.playback_speed or 1.0),
+                playback_speed=playback_speed,
             )
 
         return TrackTiming(
@@ -440,7 +501,7 @@ class BeatSfxProvider(MusicProvider):
             musical_key=parse_musical_key(analysis.key, analysis.mode),
             elapsed_sec=elapsed_sec,
             is_playing=queue.state == PlaybackState.PLAYING,
-            playback_speed=float(queue.playback_speed or 1.0),
+            playback_speed=playback_speed,
         )
 
     async def _handle_stream_request(

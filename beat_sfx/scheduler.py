@@ -28,11 +28,13 @@ from .const import (
     MAX_ACTIVE_VOICES,
     MAX_BPM_FOLD_ITERATIONS,
     MAX_VALID_BPM,
+    MAX_VOICES_PER_LAYER,
     MIN_VALID_BPM,
     MS_PER_SECOND,
     SECONDS_PER_MINUTE,
     UNTRACKED_DEFAULT_BPM,
     UNTRACKED_SILENT,
+    VOICE_STEAL_FADE_MS,
 )
 from .music_theory import degree_to_hz
 from .packs import load_wav_sample
@@ -102,6 +104,9 @@ class _ActiveVoice:
     delay_samples: int
     gain_l: float
     gain_r: float
+    layer_idx: int = 0
+    fade_out_remaining: int = 0
+    fade_out_total: int = 0
 
 
 def fold_bpm(raw_bpm: float | None, bounds: BpmBounds) -> float | None:
@@ -407,8 +412,18 @@ def _build_layer_bank(  # noqa: PLR0913
         return LayerBank()
 
     if layer.layer_type == LAYER_TYPE_SAMPLE:
-        accent_pool = tuple(load_wav_sample(p, sample_rate) for p in layer.accent_samples)
-        normal_pool = tuple(load_wav_sample(p, sample_rate) for p in layer.normal_samples)
+        raw_anchor = layer.params.get("anchor_ms")
+        anchor_ms = (
+            float(raw_anchor)
+            if isinstance(raw_anchor, (int, float)) and not isinstance(raw_anchor, bool)
+            else None
+        )
+        accent_pool = tuple(
+            load_wav_sample(p, sample_rate, anchor_ms=anchor_ms) for p in layer.accent_samples
+        )
+        normal_pool = tuple(
+            load_wav_sample(p, sample_rate, anchor_ms=anchor_ms) for p in layer.normal_samples
+        )
         max_anchor = max(
             (b.anchor_offset_samples for b in (*accent_pool, *normal_pool)),
             default=0,
@@ -718,7 +733,7 @@ class PackScheduler:
                 )
                 hit_sample = round((event.time_sec + jitter_sec - window_start) * sample_rate)
                 start_offset = hit_sample - buf.anchor_offset_samples
-                self._enqueue_voice(buf.samples, start_offset, layer, accent)
+                self._enqueue_voice(layer_idx, buf.samples, start_offset, layer, accent)
 
     def _pick_hit_buffer(
         self,
@@ -745,12 +760,13 @@ class PackScheduler:
 
     def _enqueue_voice(
         self,
+        layer_idx: int,
         samples: NDArray[np.float32],
         start_offset: int,
         layer: LayerDef,
         accent: float,
     ) -> None:
-        """Add a new active voice trimmed cleanly if its pre-shake started before window 0."""
+        """Add a new active voice and smoothly fade the oldest when over per-layer polyphony."""
         cursor = 0
         delay_samples = start_offset
         if start_offset < 0:
@@ -766,6 +782,18 @@ class PackScheduler:
             if layer.engine in (ENGINE_FM_BELL, ENGINE_OSC_ADSR, ENGINE_DRUM_808)
             else layer.gain * accent
         )
+        # Trigger a short fade-out on the oldest non-fading voice of this layer to avoid mud.
+        active_on_layer = [
+            v for v in self._active_voices if v.layer_idx == layer_idx and v.fade_out_total == 0
+        ]
+        steal_fade = max(
+            1, round(VOICE_STEAL_FADE_MS * self._config.sample_rate / MS_PER_SECOND)
+        )
+        overflow = len(active_on_layer) + 1 - MAX_VOICES_PER_LAYER
+        for old_voice in active_on_layer[: max(0, overflow)]:
+            old_voice.fade_out_total = steal_fade
+            old_voice.fade_out_remaining = steal_fade
+
         self._active_voices.append(
             _ActiveVoice(
                 samples=samples,
@@ -773,6 +801,7 @@ class PackScheduler:
                 delay_samples=delay_samples,
                 gain_l=scale * pan_l,
                 gain_r=scale * pan_r,
+                layer_idx=layer_idx,
             )
         )
         if len(self._active_voices) > MAX_ACTIVE_VOICES:
@@ -796,6 +825,18 @@ class PackScheduler:
                 continue
 
             chunk = voice.samples[voice.cursor : voice.cursor + available]
+            if voice.fade_out_total > 0:
+                fade_len = min(available, voice.fade_out_remaining)
+                if fade_len <= 0:
+                    continue
+                available = fade_len
+                chunk = chunk[:available]
+                start_gain = voice.fade_out_remaining / voice.fade_out_total
+                end_gain = max(0, voice.fade_out_remaining - available) / voice.fade_out_total
+                ramp = np.linspace(start_gain, end_gain, available, dtype=np.float32)
+                voice.fade_out_remaining -= available
+                chunk = chunk * (ramp[:, np.newaxis] if chunk.ndim > 1 else ramp)
+
             if chunk.ndim == 1:
                 mix[dst_start : dst_start + available, 0] += chunk * voice.gain_l
                 mix[dst_start : dst_start + available, 1] += chunk * voice.gain_r
@@ -806,6 +847,8 @@ class PackScheduler:
                 mix[dst_start : dst_start + available, 1] += right * voice.gain_r
 
             voice.cursor += available
+            if voice.fade_out_total > 0 and voice.fade_out_remaining <= 0:
+                continue
             if voice.cursor < voice.samples.shape[0]:
                 remaining.append(voice)
 

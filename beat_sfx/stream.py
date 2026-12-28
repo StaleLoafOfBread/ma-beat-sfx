@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import math
 import struct
 import time
@@ -21,7 +22,7 @@ from .const import (
     SILENCEREMOVE_GATE_AMPLITUDE,
     SILENCEREMOVE_GATE_DURATION_MS,
     SILENCEREMOVE_GATE_FREQ_HZ,
-    STREAM_LEAD_CHUNKS,
+    STREAM_MAX_LEAD_SEC,
     WAV_STREAM_UNKNOWN_SIZE,
 )
 from .scheduler import PackScheduler, SchedulerConfig, VoiceBankKey, build_voice_bank
@@ -87,6 +88,23 @@ def build_silenceremove_gate_pcm(
     return np.repeat(mono_i16[:, np.newaxis], channels, axis=1).tobytes()
 
 
+def _accepts_positional_arg(fn: Callable[..., TrackTiming]) -> bool:
+    """Return True if ``fn`` can be called with one positional ``stream_time_sec`` argument."""
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        p.kind
+        in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.VAR_POSITIONAL,
+        )
+        for p in params
+    )
+
+
 class OverlayStreamSession:
     """Isolated async streaming session serving a live WAV overlay for one HTTP client."""
 
@@ -94,7 +112,7 @@ class OverlayStreamSession:
         self,
         pack: PackDefinition,
         config_provider: Callable[[], SchedulerConfig],
-        timing_provider: Callable[[], TrackTiming],
+        timing_provider: Callable[..., TrackTiming],
         *,
         pace_realtime: bool = True,
         chunk_duration_ms: int = CHUNK_DURATION_MS,
@@ -104,13 +122,15 @@ class OverlayStreamSession:
 
         :param pack: Sound pack to synthesize.
         :param config_provider: Callback returning the latest :class:`SchedulerConfig`.
-        :param timing_provider: Callback returning the latest :class:`TrackTiming`.
-        :param pace_realtime: Pace chunk output to monotonic wallclock when ``True``.
+        :param timing_provider: Callback returning the latest :class:`TrackTiming`, accepting
+            an optional ``stream_time_sec`` argument for sample-locked flow sync.
+        :param pace_realtime: Pace chunk output with a bounded lead when ``True``.
         :param chunk_duration_ms: Duration of each rendered PCM chunk in milliseconds.
         """
         self._pack = pack
         self._config_provider = config_provider
         self._timing_provider = timing_provider
+        self._timing_accepts_stream_time = _accepts_positional_arg(timing_provider)
         self._pace_realtime = pace_realtime
         self._chunk_duration_ms = max(10, chunk_duration_ms)
         self._scheduler = PackScheduler(pack, config_provider())
@@ -118,23 +138,31 @@ class OverlayStreamSession:
         self._pending_bank_key: VoiceBankKey | None = None
         self._closed = False
 
+    def _get_timing(self, stream_time_sec: float) -> TrackTiming:
+        if self._timing_accepts_stream_time:
+            return self._timing_provider(stream_time_sec)
+        return self._timing_provider()
+
     async def iter_wav_chunks(self) -> AsyncGenerator[bytes]:
         """Yield a streaming RIFF/WAV header, gate pulse, and continuous stereo PCM chunks."""
         cfg = self._config_provider()
         sample_rate = cfg.sample_rate
+        frame_bytes = DEFAULT_CHANNELS * (DEFAULT_BIT_DEPTH // 8)
         chunk_frames = max(1, round(self._chunk_duration_ms * sample_rate / MS_PER_SECOND))
-        chunk_sec = chunk_frames / sample_rate
 
         yield build_streaming_wav_header(sample_rate, DEFAULT_CHANNELS, DEFAULT_BIT_DEPTH)
-        yield build_silenceremove_gate_pcm(sample_rate, DEFAULT_CHANNELS)
+        gate_pcm = build_silenceremove_gate_pcm(sample_rate, DEFAULT_CHANNELS)
+        yield gate_pcm
 
+        # silenceremove does not strip the gate pulse, so sample K mixes at amix time K / sr.
+        frames_emitted = len(gate_pcm) // frame_bytes
         start_monotonic = time.monotonic()
-        chunks_emitted = 0
 
         try:
             while not self._closed:
                 cfg = self._config_provider()
-                timing = self._timing_provider()
+                stream_time_sec = frames_emitted / sample_rate
+                timing = self._get_timing(stream_time_sec)
                 self._scheduler.update_config(cfg)
                 self._maybe_start_bank_build(timing, cfg)
 
@@ -142,12 +170,11 @@ class OverlayStreamSession:
                     self._scheduler.render_chunk_pcm16, chunk_frames, timing
                 )
                 yield pcm
-                chunks_emitted += 1
+                frames_emitted += chunk_frames
 
                 if self._pace_realtime:
-                    target_time = (
-                        start_monotonic + (chunks_emitted - STREAM_LEAD_CHUNKS) * chunk_sec
-                    )
+                    next_stream_sec = frames_emitted / sample_rate
+                    target_time = start_monotonic + next_stream_sec - STREAM_MAX_LEAD_SEC
                     sleep_sec = target_time - time.monotonic()
                     if sleep_sec > 0.0:
                         await asyncio.sleep(sleep_sec)
