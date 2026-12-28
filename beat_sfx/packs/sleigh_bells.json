@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "id": "sleigh_bells",
+  "name": "Sleigh Bells",
+  "description": "Synthesized sleigh bells on eighth notes with accented beats 1 and 3.",
+  "bpm_bounds": { "min": 75, "max": 145 },
+  "humanize_ms": 6,
+  "layers": [
+    {
+      "type": "synth",
+      "engine": "sleigh_bells",
+      "subdivision": 2,
+      "pattern": [1.0, 0.42, 0.85, 0.42, 0.95, 0.42, 0.85, 0.42],
+      "pan": 0.08,
+      "gain": 0.85,
+      "params": {
+        "shake_ms": 85,
+        "pre_shake_ms": 28,
+        "tail_ms": 220,
+        "brightness": 0.78
+      }
+    }
+  ]
+}

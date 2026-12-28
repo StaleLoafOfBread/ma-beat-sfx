@@ -1,0 +1,64 @@
+{
+  "manifest": {
+    "name": "Beat SFX",
+    "description": "Add BPM-synced sleigh bells, sound effects, and key-matched synth layers to any song."
+  },
+  "config_entries": {
+    "phase_offset_ms": {
+      "label": "Phase offset (ms)",
+      "description": "Fine-tune overlay alignment in milliseconds. Positive values play hits earlier relative to the track clock to compensate for downstream buffer delay."
+    },
+    "master_gain_pct": {
+      "label": "Master gain (%)",
+      "description": "Output level trim applied before the queue overlay volume control."
+    },
+    "enable_key_sync": {
+      "label": "Enable key-matched layers",
+      "description": "Tune harmonic synth layers to the track's detected musical key when available."
+    },
+    "untracked_behavior": {
+      "label": "Unanalyzed track behavior",
+      "description": "What to play when a track has no BPM or beat analysis data.",
+      "options": {
+        "silent": "Stay silent",
+        "default_bpm": "Use default BPM"
+      }
+    },
+    "default_bpm": {
+      "label": "Default BPM",
+      "description": "Tempo used for unanalyzed tracks when set to use default BPM."
+    },
+    "custom_packs_dir": {
+      "label": "Custom packs folder",
+      "description": "Optional read-only folder containing custom JSON and WAV sound packs."
+    }
+  },
+  "media": {
+    "sound_effect": {
+      "sleigh_bells": {
+        "name": "Sleigh Bells",
+        "description": "Synthesized sleigh bells on eighth notes with accented beats 1 and 3."
+      },
+      "festive_chimes": {
+        "name": "Sleigh Bells + Chimes (In Key)",
+        "description": "Synthesized sleigh bells paired with key-matched FM chimes."
+      },
+      "more_cowbell": {
+        "name": "More Cowbell",
+        "description": "Metallic dual-tone cowbell groove on quarter notes."
+      },
+      "stadium_claps": {
+        "name": "Stadium Claps",
+        "description": "Multi-burst synthesized handclaps on the backbeat (2 and 4)."
+      },
+      "lofi_shaker": {
+        "name": "Lo-Fi Shaker",
+        "description": "Sixteenth-note shaker groove layered with a subtle vinyl noise bed."
+      },
+      "metronome": {
+        "name": "Practice Metronome",
+        "description": "High woodblock on the downbeat and low woodblock on remaining beats."
+      }
+    }
+  }
+}

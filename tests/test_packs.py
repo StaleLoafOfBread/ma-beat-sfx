@@ -1,0 +1,138 @@
+"""Unit tests for sound pack loading, validation, and WAV resampling."""
+
+from __future__ import annotations
+
+import json
+import math
+import wave
+from pathlib import Path
+
+import numpy as np
+
+from beat_sfx.packs import load_packs, load_wav_sample
+
+EXPECTED_BUILTIN_PACKS = {
+    "sleigh_bells",
+    "festive_chimes",
+    "more_cowbell",
+    "stadium_claps",
+    "lofi_shaker",
+    "metronome",
+}
+
+
+def test_all_builtin_packs_load_and_validate() -> None:
+    """All six built-in starter packs load cleanly without custom directories."""
+    packs = load_packs()
+    assert EXPECTED_BUILTIN_PACKS.issubset(packs)
+    for pack_id in EXPECTED_BUILTIN_PACKS:
+        pack = packs[pack_id]
+        assert pack.pack_id == pack_id
+        assert pack.layers
+        assert not pack.is_custom
+
+
+def test_invalid_custom_packs_are_skipped(tmp_path: Path) -> None:
+    """Malformed JSON, out-of-range subdivision, and path traversal are rejected safely."""
+    (tmp_path / "broken.json").write_text("{not valid json", encoding="utf-8")
+    (tmp_path / "bad_subdiv.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "id": "bad_subdiv",
+                "name": "Bad Subdivision",
+                "bpm_bounds": {"min": 80, "max": 140},
+                "layers": [
+                    {
+                        "type": "synth",
+                        "engine": "sleigh_bells",
+                        "subdivision": 12,
+                        "pattern": [1.0],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    outside_wav = tmp_path / "outside.wav"
+    _write_sine_wav(outside_wav, sample_rate=22050, duration_sec=0.05)
+    pack_dir = tmp_path / "traversal_pack"
+    pack_dir.mkdir()
+    (pack_dir / "pack.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "id": "traversal",
+                "name": "Traversal",
+                "bpm_bounds": {"min": 80, "max": 140},
+                "layers": [
+                    {
+                        "type": "sample",
+                        "subdivision": 1,
+                        "pattern": [1.0],
+                        "samples": {"accent": ["../outside.wav"]},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    packs = load_packs(tmp_path)
+    assert EXPECTED_BUILTIN_PACKS.issubset(packs)
+    assert "bad_subdiv" not in packs
+    assert "traversal" not in packs
+
+
+def test_custom_pack_id_collision_is_namespaced(tmp_path: Path) -> None:
+    """A custom pack sharing a built-in ID is registered under the custom_ prefix."""
+    (tmp_path / "sleigh_bells.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "id": "sleigh_bells",
+                "name": "My Sleigh Bells",
+                "bpm_bounds": {"min": 80, "max": 140},
+                "layers": [
+                    {
+                        "type": "synth",
+                        "engine": "sleigh_bells",
+                        "subdivision": 1,
+                        "pattern": [1.0],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    packs = load_packs(tmp_path)
+    assert "sleigh_bells" in packs
+    assert not packs["sleigh_bells"].is_custom
+    assert "custom_sleigh_bells" in packs
+    assert packs["custom_sleigh_bells"].is_custom
+
+
+def test_wav_round_trip_and_resample(tmp_path: Path) -> None:
+    """Mono 22.05 kHz PCM WAV decodes and resamples cleanly to 48 kHz float32."""
+    wav_path = tmp_path / "tone_22k.wav"
+    _write_sine_wav(wav_path, sample_rate=22050, duration_sec=0.1)
+
+    buf = load_wav_sample(wav_path, target_sample_rate=48000)
+    assert buf.sample_rate == 48000
+    assert buf.samples.dtype == np.float32
+    assert buf.samples.shape == (4800, 1)
+    assert np.all(np.isfinite(buf.samples))
+    assert float(np.max(np.abs(buf.samples))) > 0.3
+
+
+def _write_sine_wav(path: Path, sample_rate: int, duration_sec: float) -> None:
+    """Write a short mono 16-bit PCM sine wave fixture."""
+    num_frames = round(sample_rate * duration_sec)
+    t = np.arange(num_frames, dtype=np.float64) / sample_rate
+    pcm = (np.sin(2.0 * math.pi * 440.0 * t) * 16000.0).astype("<i2")
+    with wave.open(str(path), "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(sample_rate)
+        wav_file.writeframes(pcm.tobytes())

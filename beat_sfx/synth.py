@@ -1,0 +1,648 @@
+"""Pure-NumPy DSP synthesis engines for Beat SFX."""
+
+from __future__ import annotations
+
+import math
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
+
+from beat_sfx.const import (
+    COWBELL_DECAY_MS,
+    COWBELL_FREQ_HIGH_HZ,
+    COWBELL_FREQ_LOW_HZ,
+    DEFAULT_FM_DECAY_MS,
+    DEFAULT_FM_FREQ_HZ,
+    DEFAULT_FM_MOD_DECAY_MS,
+    DEFAULT_FM_MOD_INDEX,
+    DEFAULT_FM_RATIO,
+    DEFAULT_OSC_ATTACK_MS,
+    DEFAULT_OSC_DECAY_MS,
+    DEFAULT_OSC_FREQ_HZ,
+    DEFAULT_OSC_HOLD_MS,
+    DEFAULT_OSC_RELEASE_MS,
+    DEFAULT_OSC_SUSTAIN,
+    DEFAULT_SLEIGH_BRIGHTNESS,
+    DEFAULT_SLEIGH_POOL_SIZE,
+    DEFAULT_SLEIGH_PRE_SHAKE_MS,
+    DEFAULT_SLEIGH_SHAKE_MS,
+    DEFAULT_SLEIGH_TAIL_MS,
+    DRUM_CLAP_BURST_DECAY_MS,
+    DRUM_CLAP_BURST_OFFSETS_MS,
+    DRUM_CLAP_TAIL_DECAY_MS,
+    DRUM_KICK_AMP_DECAY_MS,
+    DRUM_KICK_END_HZ,
+    DRUM_KICK_PITCH_DECAY_MS,
+    DRUM_KICK_START_HZ,
+    DRUM_SHAKER_DURATION_MS,
+    MAX_ACCENT,
+    MIN_ACCENT,
+    MS_PER_SECOND,
+    NORMALIZATION_CEILING,
+    SLEIGH_BASE_FREQ_HZ,
+    SLEIGH_CLICK_MIX,
+    SLEIGH_DETUNE_CENTS_SIGMA,
+    SLEIGH_MAX_IMPACTS,
+    SLEIGH_MAX_TEMPO_SCALE,
+    SLEIGH_MIN_IMPACTS,
+    SLEIGH_MIN_TEMPO_SCALE,
+    SLEIGH_MODAL_DECAYS_MS,
+    SLEIGH_MODAL_RATIOS,
+    SLEIGH_MODAL_WEIGHTS,
+    SLEIGH_REFERENCE_BPM,
+    WOODBLOCK_DECAY_MS,
+    WOODBLOCK_DEFAULT_FREQ_HZ,
+)
+from beat_sfx.models import RenderBuffer
+
+_TWO_PI = 2.0 * math.pi
+_MIN_EPS = 1e-6
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    """Clamp a float to the inclusive interval ``[low, high]``."""
+    return max(low, min(high, value))
+
+
+def _ms_to_samples(ms: float, sample_rate: int) -> int:
+    """Convert milliseconds to a non-negative integer sample count."""
+    return max(0, round(ms * sample_rate / MS_PER_SECOND))
+
+
+def _normalize(samples: NDArray[np.float32], target_peak: float) -> NDArray[np.float32]:
+    """Normalize finite audio to ``target_peak`` without amplifying near-silence."""
+    peak = float(np.max(np.abs(samples))) if samples.size else 0.0
+    if peak <= _MIN_EPS:
+        return np.zeros_like(samples, dtype=np.float32)
+    scale = target_peak / peak
+    return np.asarray(samples * scale, dtype=np.float32)
+
+
+def _highpass_diff(samples: NDArray[np.float32], mix: float = 1.0) -> NDArray[np.float32]:
+    """Apply a lightweight first-order high-pass filter using finite differences."""
+    if samples.size == 0:
+        return samples
+    diff = np.empty_like(samples)
+    diff[0] = samples[0]
+    diff[1:] = samples[1:] - samples[:-1]
+    return np.asarray((1.0 - mix) * samples + mix * diff, dtype=np.float32)
+
+
+def _bandpass_noise(
+    num_samples: int,
+    sample_rate: int,
+    low_hz: float,
+    high_hz: float,
+    rng: np.random.Generator,
+) -> NDArray[np.float32]:
+    """Generate FFT-shaped band-pass white noise."""
+    if num_samples <= 0:
+        return np.zeros(0, dtype=np.float32)
+    raw = rng.standard_normal(num_samples).astype(np.float64)
+    spectrum = np.fft.rfft(raw)
+    freqs = np.fft.rfftfreq(num_samples, d=1.0 / sample_rate)
+    # Smooth cosine-tapered passband avoids harsh ringing from brick-wall cuts.
+    nyquist = sample_rate * 0.5
+    low = max(20.0, min(low_hz, nyquist * 0.95))
+    high = max(low + 20.0, min(high_hz, nyquist))
+    mask = np.zeros_like(freqs)
+    inside = (freqs >= low) & (freqs <= high)
+    if np.any(inside):
+        width = max(high - low, 1.0)
+        norm = (freqs[inside] - low) / width
+        mask[inside] = np.sin(np.pi * norm) ** 0.5
+    shaped = np.fft.irfft(spectrum * mask, n=num_samples)
+    return _normalize(shaped.astype(np.float32), 1.0)
+
+
+def _tempo_scale(bpm: float | None) -> float:
+    """Scale shake window length inversely with tempo so fast songs stay crisp."""
+    if bpm is None or bpm <= 0.0 or not math.isfinite(bpm):
+        return 1.0
+    return _clamp(
+        SLEIGH_REFERENCE_BPM / bpm,
+        SLEIGH_MIN_TEMPO_SCALE,
+        SLEIGH_MAX_TEMPO_SCALE,
+    )
+
+
+def _sleigh_impact_grain(
+    sample_rate: int,
+    grain_samples: int,
+    brightness: float,
+    rng: np.random.Generator,
+) -> NDArray[np.float32]:
+    """Render one stochastic jingle collision using inharmonic metallic modes."""
+    t = np.arange(grain_samples, dtype=np.float64) / sample_rate
+    grain = np.zeros(grain_samples, dtype=np.float64)
+    base_freq = SLEIGH_BASE_FREQ_HZ * float(rng.uniform(0.92, 1.12))
+    nyquist_limit = sample_rate * 0.46
+
+    for ratio, base_weight, base_decay_ms in zip(
+        SLEIGH_MODAL_RATIOS,
+        SLEIGH_MODAL_WEIGHTS,
+        SLEIGH_MODAL_DECAYS_MS,
+        strict=True,
+    ):
+        detune_cents = float(rng.normal(0.0, SLEIGH_DETUNE_CENTS_SIGMA))
+        freq = base_freq * ratio * (2.0 ** (detune_cents / 1200.0))
+        if freq >= nyquist_limit:
+            continue
+        # Brightness boosts upper partials above 4 kHz without altering pitch structure.
+        spectral_tilt = 0.65 + 0.7 * brightness if freq >= 4000.0 else 0.9
+        amp = base_weight * spectral_tilt * float(rng.uniform(0.65, 1.35))
+        decay_sec = max(0.012, (base_decay_ms / MS_PER_SECOND) * float(rng.uniform(0.75, 1.25)))
+        phase = float(rng.uniform(0.0, _TWO_PI))
+        grain += amp * np.exp(-t / decay_sec) * np.sin(_TWO_PI * freq * t + phase)
+
+    # Short high-passed noise transient simulates metal-on-metal pellet strike.
+    click_len = min(grain_samples, max(8, _ms_to_samples(6.0, sample_rate)))
+    click_env = np.exp(-np.arange(click_len, dtype=np.float64) / max(1.0, click_len * 0.25))
+    click_noise = rng.standard_normal(click_len).astype(np.float32)
+    click = _highpass_diff(click_noise, mix=0.95) * click_env.astype(np.float32)
+    grain[:click_len] += click.astype(np.float64) * (SLEIGH_CLICK_MIX * (0.6 + 0.8 * brightness))
+    return grain.astype(np.float32)
+
+
+def render_sleigh_bells(
+    sample_rate: int,
+    accent: float = 1.0,
+    params: dict[str, Any] | None = None,
+    rng: np.random.Generator | None = None,
+) -> RenderBuffer:
+    """
+    Synthesize a single organic sleigh-bell shake using stochastic modal synthesis.
+
+    Produces a pre-shake ramp-in leading up to ``anchor_offset_samples`` so the
+    scheduler aligns the perceptual peak squarely on the beat timestamp.
+
+    :param sample_rate: Target sample rate in Hz.
+    :param accent: Hit intensity from ``0.0`` (soft) to ``1.0`` (strong accent).
+    :param params: Optional dictionary supporting ``shake_ms``, ``pre_shake_ms``,
+        ``tail_ms``, ``brightness``, and ``bpm``.
+    :param rng: Optional NumPy random generator for deterministic output.
+    """
+    cfg = params or {}
+    gen = rng if rng is not None else np.random.default_rng()
+    level = _clamp(accent, MIN_ACCENT, MAX_ACCENT)
+    scale = _tempo_scale(float(cfg["bpm"]) if "bpm" in cfg and cfg["bpm"] is not None else None)
+
+    shake_ms = float(cfg.get("shake_ms", DEFAULT_SLEIGH_SHAKE_MS)) * scale
+    pre_shake_ms = min(
+        float(cfg.get("pre_shake_ms", DEFAULT_SLEIGH_PRE_SHAKE_MS)) * scale,
+        shake_ms * 0.65,
+    )
+    tail_ms = float(cfg.get("tail_ms", DEFAULT_SLEIGH_TAIL_MS)) * max(0.7, scale)
+    brightness = _clamp(
+        float(cfg.get("brightness", DEFAULT_SLEIGH_BRIGHTNESS)) * (0.72 + 0.35 * level),
+        0.1,
+        1.0,
+    )
+
+    pre_samples = max(1, _ms_to_samples(pre_shake_ms, sample_rate))
+    shake_samples = max(pre_samples + 1, _ms_to_samples(shake_ms, sample_rate))
+    tail_samples = max(1, _ms_to_samples(tail_ms, sample_rate))
+    total_samples = shake_samples + tail_samples
+
+    num_impacts = round(SLEIGH_MIN_IMPACTS + (SLEIGH_MAX_IMPACTS - SLEIGH_MIN_IMPACTS) * level)
+    buffer = np.zeros(total_samples, dtype=np.float32)
+
+    # Distribute impacts across the shake window, weighted toward the nominal beat peak.
+    for _ in range(num_impacts):
+        norm_pos = float(gen.beta(2.2, 2.0))
+        start_idx = round(norm_pos * (shake_samples - 1))
+        grain_len = min(
+            total_samples - start_idx,
+            max(32, _ms_to_samples(float(gen.uniform(95.0, 170.0)), sample_rate)),
+        )
+        # Impacts closer to the beat anchor carry more kinetic energy.
+        dist_from_peak = abs(start_idx - pre_samples) / max(1.0, shake_samples)
+        impact_gain = max(0.25, 1.0 - 0.65 * dist_from_peak) * float(gen.uniform(0.7, 1.2))
+        grain = _sleigh_impact_grain(sample_rate, grain_len, brightness, gen)
+        buffer[start_idx : start_idx + grain_len] += grain * impact_gain
+
+    # Shape macro envelope: smooth pre-shake ramp peaking right at anchor_offset_samples.
+    env = np.ones(total_samples, dtype=np.float64)
+    ramp_x = np.linspace(0.0, 1.0, pre_samples, endpoint=False, dtype=np.float64)
+    env[:pre_samples] = 0.08 + 0.92 * (ramp_x**1.8)
+    post_len = total_samples - pre_samples
+    post_t = np.arange(post_len, dtype=np.float64) / sample_rate
+    env_decay_sec = max(0.035, (tail_ms * 0.42) / MS_PER_SECOND)
+    env[pre_samples:] = np.exp(-post_t / env_decay_sec)
+
+    # Keep the shimmer focused above ~2 kHz so bells cut cleanly without mud.
+    shaped = _highpass_diff(buffer * env.astype(np.float32), mix=0.72)
+    target_peak = NORMALIZATION_CEILING * (0.42 + 0.58 * level)
+    return RenderBuffer(
+        samples=_normalize(shaped, target_peak),
+        sample_rate=sample_rate,
+        anchor_offset_samples=pre_samples,
+    )
+
+
+def render_sleigh_bell_pool(
+    sample_rate: int,
+    count: int = DEFAULT_SLEIGH_POOL_SIZE,
+    accent: float = 1.0,
+    params: dict[str, Any] | None = None,
+    rng: np.random.Generator | None = None,
+) -> list[RenderBuffer]:
+    """
+    Pre-render a round-robin pool of unique sleigh-bell hits for organic playback.
+
+    :param sample_rate: Target sample rate in Hz.
+    :param count: Number of distinct hits to generate.
+    :param accent: Hit intensity from ``0.0`` to ``1.0``.
+    :param params: Optional parameters forwarded to :func:`render_sleigh_bells`.
+    :param rng: Optional NumPy random generator for deterministic pools.
+    """
+    gen = rng if rng is not None else np.random.default_rng()
+    pool_size = max(1, count)
+    return [
+        render_sleigh_bells(sample_rate, accent=accent, params=params, rng=gen)
+        for _ in range(pool_size)
+    ]
+
+
+def render_fm_bell(
+    sample_rate: int,
+    freq_hz: float = DEFAULT_FM_FREQ_HZ,
+    accent: float = 1.0,
+    params: dict[str, Any] | None = None,
+    rng: np.random.Generator | None = None,
+) -> RenderBuffer:
+    """
+    Synthesize 2-operator FM bells, chimes, cowbells, or woodblock clicks.
+
+    :param sample_rate: Target sample rate in Hz.
+    :param freq_hz: Carrier frequency in Hz (ignored for fixed-pitch ``cowbell`` preset).
+    :param accent: Hit intensity from ``0.0`` to ``1.0``.
+    :param params: Optional dict supporting ``preset`` (``"cowbell"``, ``"woodblock"``),
+        ``ratio``, ``mod_index``, ``mod_decay_ms``, and ``decay_ms``.
+    :param rng: Optional NumPy random generator.
+    """
+    cfg = params or {}
+    _ = rng
+    level = _clamp(accent, MIN_ACCENT, MAX_ACCENT)
+    preset = str(cfg.get("preset", "")).lower()
+
+    if preset == "cowbell":
+        return _render_cowbell(sample_rate, level, cfg)
+    if preset == "woodblock":
+        return _render_woodblock(sample_rate, freq_hz, level, cfg)
+
+    ratio = float(cfg.get("ratio", DEFAULT_FM_RATIO))
+    mod_index = float(cfg.get("mod_index", DEFAULT_FM_MOD_INDEX)) * (0.7 + 0.4 * level)
+    mod_decay_ms = float(cfg.get("mod_decay_ms", DEFAULT_FM_MOD_DECAY_MS))
+    decay_ms = float(cfg.get("decay_ms", DEFAULT_FM_DECAY_MS))
+
+    duration_ms = max(40.0, decay_ms * 1.4)
+    num_samples = max(1, _ms_to_samples(duration_ms, sample_rate))
+    t = np.arange(num_samples, dtype=np.float64) / sample_rate
+
+    carrier_freq = max(30.0, float(freq_hz))
+    mod_freq = carrier_freq * ratio
+    mod_env = mod_index * np.exp(-t / max(0.005, mod_decay_ms / MS_PER_SECOND))
+    phase = _TWO_PI * carrier_freq * t + mod_env * np.sin(_TWO_PI * mod_freq * t)
+    signal = np.sin(phase)
+
+    # Brief 2 ms attack avoids a hard step click at the chime onset.
+    attack_samples = min(num_samples, max(1, _ms_to_samples(2.0, sample_rate)))
+    amp_env = np.exp(-t / max(0.01, decay_ms / MS_PER_SECOND))
+    amp_env[:attack_samples] *= np.linspace(0.0, 1.0, attack_samples, endpoint=False)
+
+    target_peak = NORMALIZATION_CEILING * (0.35 + 0.65 * level)
+    return RenderBuffer(
+        samples=_normalize((signal * amp_env).astype(np.float32), target_peak),
+        sample_rate=sample_rate,
+    )
+
+
+def _render_cowbell(
+    sample_rate: int,
+    level: float,
+    cfg: dict[str, Any],
+) -> RenderBuffer:
+    """Render a classic dual-oscillator metallic cowbell."""
+    decay_ms = float(cfg.get("decay_ms", COWBELL_DECAY_MS))
+    num_samples = max(1, _ms_to_samples(decay_ms * 1.8, sample_rate))
+    t = np.arange(num_samples, dtype=np.float64) / sample_rate
+    low_hz = float(cfg.get("freq_low_hz", COWBELL_FREQ_LOW_HZ))
+    high_hz = float(cfg.get("freq_high_hz", COWBELL_FREQ_HIGH_HZ))
+
+    sq_low = np.sign(np.sin(_TWO_PI * low_hz * t))
+    sq_high = np.sign(np.sin(_TWO_PI * high_hz * t))
+    raw = (0.55 * sq_low + 0.45 * sq_high).astype(np.float64)
+
+    # Band-pass shape around the body frequencies via FFT to tame harsh square harmonics.
+    spectrum = np.fft.rfft(raw)
+    freqs = np.fft.rfftfreq(num_samples, d=1.0 / sample_rate)
+    center = (low_hz + high_hz) * 0.5
+    bandwidth = max(420.0, high_hz - low_hz + 260.0)
+    mask = np.exp(-0.5 * ((freqs - center) / bandwidth) ** 2)
+    shaped = np.fft.irfft(spectrum * mask, n=num_samples)
+
+    env = np.exp(-t / max(0.015, decay_ms / MS_PER_SECOND))
+    click_len = min(num_samples, max(1, _ms_to_samples(3.0, sample_rate)))
+    env[:click_len] *= np.linspace(0.2, 1.0, click_len, endpoint=False)
+    target_peak = NORMALIZATION_CEILING * (0.4 + 0.6 * level)
+    return RenderBuffer(
+        samples=_normalize((shaped * env).astype(np.float32), target_peak),
+        sample_rate=sample_rate,
+    )
+
+
+def _render_woodblock(
+    sample_rate: int,
+    freq_hz: float,
+    level: float,
+    cfg: dict[str, Any],
+) -> RenderBuffer:
+    """Render a crisp resonant woodblock click suitable for metronomes."""
+    decay_ms = float(cfg.get("decay_ms", WOODBLOCK_DECAY_MS))
+    num_samples = max(1, _ms_to_samples(decay_ms * 2.2, sample_rate))
+    t = np.arange(num_samples, dtype=np.float64) / sample_rate
+    base_hz = max(120.0, float(cfg.get("freq_hz", freq_hz or WOODBLOCK_DEFAULT_FREQ_HZ)))
+    body = np.sin(_TWO_PI * base_hz * t) + 0.35 * np.sin(_TWO_PI * base_hz * 1.48 * t)
+    env = np.exp(-t / max(0.008, decay_ms / MS_PER_SECOND))
+    attack_len = min(num_samples, max(1, _ms_to_samples(1.2, sample_rate)))
+    env[:attack_len] *= np.linspace(0.0, 1.0, attack_len, endpoint=False)
+    target_peak = NORMALIZATION_CEILING * (0.4 + 0.6 * level)
+    return RenderBuffer(
+        samples=_normalize((body * env).astype(np.float32), target_peak),
+        sample_rate=sample_rate,
+    )
+
+
+def render_drum_808(
+    sample_rate: int,
+    accent: float = 1.0,
+    params: dict[str, Any] | None = None,
+    rng: np.random.Generator | None = None,
+) -> RenderBuffer:
+    """
+    Synthesize 808-style kick, clap/snare, or shaker/hat percussion hits.
+
+    :param sample_rate: Target sample rate in Hz.
+    :param accent: Hit intensity from ``0.0`` to ``1.0``.
+    :param params: Optional dict with ``mode`` (``"kick"``, ``"clap"``, ``"snare"``,
+        ``"shaker"``, or ``"hat"``) and mode-specific decay/filter overrides.
+    :param rng: Optional NumPy random generator.
+    """
+    cfg = params or {}
+    gen = rng if rng is not None else np.random.default_rng()
+    level = _clamp(accent, MIN_ACCENT, MAX_ACCENT)
+    mode = str(cfg.get("mode", "clap")).lower()
+
+    if mode == "kick":
+        return _render_808_kick(sample_rate, level, cfg)
+    if mode in ("clap", "snare"):
+        return _render_808_clap(sample_rate, level, cfg, gen, include_tone=mode == "snare")
+    if mode in ("shaker", "hat"):
+        return _render_808_shaker(sample_rate, level, cfg, gen, is_hat=mode == "hat")
+    raise ValueError(f"Unsupported drum_808 mode: {mode!r}")
+
+
+def _render_808_kick(sample_rate: int, level: float, cfg: dict[str, Any]) -> RenderBuffer:
+    """Render a pitch-swept sine kick drum."""
+    start_hz = float(cfg.get("start_hz", DRUM_KICK_START_HZ))
+    end_hz = float(cfg.get("end_hz", DRUM_KICK_END_HZ))
+    pitch_decay_ms = float(cfg.get("pitch_decay_ms", DRUM_KICK_PITCH_DECAY_MS))
+    amp_decay_ms = float(cfg.get("decay_ms", DRUM_KICK_AMP_DECAY_MS))
+
+    num_samples = max(1, _ms_to_samples(amp_decay_ms * 1.8, sample_rate))
+    t = np.arange(num_samples, dtype=np.float64) / sample_rate
+    freq_t = end_hz + (start_hz - end_hz) * np.exp(-t / max(0.004, pitch_decay_ms / MS_PER_SECOND))
+    phase = np.cumsum(_TWO_PI * freq_t / sample_rate)
+    amp_env = np.exp(-t / max(0.02, amp_decay_ms / MS_PER_SECOND))
+    target_peak = NORMALIZATION_CEILING * (0.45 + 0.55 * level)
+    return RenderBuffer(
+        samples=_normalize((np.sin(phase) * amp_env).astype(np.float32), target_peak),
+        sample_rate=sample_rate,
+    )
+
+
+def _render_808_clap(
+    sample_rate: int,
+    level: float,
+    cfg: dict[str, Any],
+    rng: np.random.Generator,
+    *,
+    include_tone: bool,
+) -> RenderBuffer:
+    """Render a multi-burst staggered handclap or snare hit."""
+    tail_decay_ms = float(cfg.get("decay_ms", DRUM_CLAP_TAIL_DECAY_MS))
+    last_offset_ms = DRUM_CLAP_BURST_OFFSETS_MS[-1]
+    num_samples = max(1, _ms_to_samples(last_offset_ms + tail_decay_ms * 2.4, sample_rate))
+    noise = _bandpass_noise(num_samples, sample_rate, 900.0, 4200.0, rng).astype(np.float64)
+
+    env = np.zeros(num_samples, dtype=np.float64)
+    for idx, offset_ms in enumerate(DRUM_CLAP_BURST_OFFSETS_MS):
+        start = _ms_to_samples(offset_ms, sample_rate)
+        if start >= num_samples:
+            continue
+        t_local = np.arange(num_samples - start, dtype=np.float64) / sample_rate
+        is_tail = idx == len(DRUM_CLAP_BURST_OFFSETS_MS) - 1
+        decay_ms = tail_decay_ms if is_tail else DRUM_CLAP_BURST_DECAY_MS
+        env[start:] += np.exp(-t_local / max(0.004, decay_ms / MS_PER_SECOND))
+
+    out = noise * env
+    if include_tone:
+        t = np.arange(num_samples, dtype=np.float64) / sample_rate
+        body = np.sin(_TWO_PI * 190.0 * t) * np.exp(-t / 0.085)
+        out += 0.45 * body
+
+    target_peak = NORMALIZATION_CEILING * (0.4 + 0.6 * level)
+    return RenderBuffer(
+        samples=_normalize(out.astype(np.float32), target_peak),
+        sample_rate=sample_rate,
+    )
+
+
+def _render_808_shaker(
+    sample_rate: int,
+    level: float,
+    cfg: dict[str, Any],
+    rng: np.random.Generator,
+    *,
+    is_hat: bool,
+) -> RenderBuffer:
+    """Render a high-frequency shaker or closed hi-hat noise burst."""
+    duration_ms = float(cfg.get("duration_ms", DRUM_SHAKER_DURATION_MS))
+    num_samples = max(1, _ms_to_samples(duration_ms, sample_rate))
+    low_hz = 6200.0 if is_hat else 3600.0
+    high_hz = 13500.0 if is_hat else 10500.0
+    noise = _bandpass_noise(num_samples, sample_rate, low_hz, high_hz, rng).astype(np.float64)
+
+    attack_ms = 2.0 if is_hat else max(8.0, duration_ms * 0.28)
+    attack_len = min(num_samples, max(1, _ms_to_samples(attack_ms, sample_rate)))
+    t = np.arange(num_samples, dtype=np.float64) / sample_rate
+    decay_sec = max(0.012, (duration_ms * 0.42) / MS_PER_SECOND)
+    env = np.exp(-t / decay_sec)
+    env[:attack_len] *= np.linspace(0.0, 1.0, attack_len, endpoint=False)
+
+    target_peak = NORMALIZATION_CEILING * (0.3 + 0.7 * level)
+    return RenderBuffer(
+        samples=_normalize((noise * env).astype(np.float32), target_peak),
+        sample_rate=sample_rate,
+    )
+
+
+def render_osc_adsr(
+    sample_rate: int,
+    freq_hz: float = DEFAULT_OSC_FREQ_HZ,
+    accent: float = 1.0,
+    params: dict[str, Any] | None = None,
+    rng: np.random.Generator | None = None,
+) -> RenderBuffer:
+    """
+    Synthesize a basic oscillator waveform shaped by an ADSR envelope.
+
+    :param sample_rate: Target sample rate in Hz.
+    :param freq_hz: Oscillator frequency in Hz.
+    :param accent: Hit intensity from ``0.0`` to ``1.0``.
+    :param params: Optional dict supporting ``waveform`` (``"sine"``, ``"triangle"``,
+        ``"square"``, ``"saw"``), ``attack_ms``, ``decay_ms``, ``sustain``,
+        ``hold_ms``, and ``release_ms``.
+    :param rng: Unused; accepted for uniform engine signature.
+    """
+    cfg = params or {}
+    _ = rng
+    level = _clamp(accent, MIN_ACCENT, MAX_ACCENT)
+    waveform = str(cfg.get("waveform", "sine")).lower()
+    freq = max(20.0, float(freq_hz))
+
+    attack_n = _ms_to_samples(float(cfg.get("attack_ms", DEFAULT_OSC_ATTACK_MS)), sample_rate)
+    decay_n = _ms_to_samples(float(cfg.get("decay_ms", DEFAULT_OSC_DECAY_MS)), sample_rate)
+    hold_n = _ms_to_samples(float(cfg.get("hold_ms", DEFAULT_OSC_HOLD_MS)), sample_rate)
+    release_n = _ms_to_samples(float(cfg.get("release_ms", DEFAULT_OSC_RELEASE_MS)), sample_rate)
+    sustain = _clamp(float(cfg.get("sustain", DEFAULT_OSC_SUSTAIN)), 0.0, 1.0)
+    total_n = max(1, attack_n + decay_n + hold_n + release_n)
+
+    t = np.arange(total_n, dtype=np.float64) / sample_rate
+    phase = (freq * t) % 1.0
+    if waveform == "sine":
+        osc = np.sin(_TWO_PI * phase)
+    elif waveform == "triangle":
+        osc = 4.0 * np.abs(phase - 0.5) - 1.0
+    elif waveform == "square":
+        osc = np.where(phase < 0.5, 1.0, -1.0)
+    elif waveform == "saw":
+        osc = 2.0 * phase - 1.0
+    else:
+        raise ValueError(f"Unsupported osc_adsr waveform: {waveform!r}")
+
+    env = _build_adsr_envelope(total_n, (attack_n, decay_n, hold_n, release_n), sustain)
+    target_peak = NORMALIZATION_CEILING * (0.35 + 0.65 * level)
+    return RenderBuffer(
+        samples=_normalize((osc * env).astype(np.float32), target_peak),
+        sample_rate=sample_rate,
+    )
+
+
+def _build_adsr_envelope(
+    total_n: int,
+    stage_lengths: tuple[int, int, int, int],
+    sustain: float,
+) -> NDArray[np.float64]:
+    """Construct a piecewise-linear ADSR amplitude envelope."""
+    attack_n, decay_n, hold_n, release_n = stage_lengths
+    env = np.zeros(total_n, dtype=np.float64)
+    cursor = 0
+    if attack_n > 0:
+        end = min(total_n, cursor + attack_n)
+        env[cursor:end] = np.linspace(0.0, 1.0, end - cursor, endpoint=False)
+        cursor = end
+    if decay_n > 0 and cursor < total_n:
+        end = min(total_n, cursor + decay_n)
+        env[cursor:end] = np.linspace(1.0, sustain, end - cursor, endpoint=False)
+        cursor = end
+    if hold_n > 0 and cursor < total_n:
+        end = min(total_n, cursor + hold_n)
+        env[cursor:end] = sustain
+        cursor = end
+    if release_n > 0 and cursor < total_n:
+        end = min(total_n, cursor + release_n)
+        start_val = sustain if (decay_n > 0 or hold_n > 0) else 1.0
+        env[cursor:end] = np.linspace(start_val, 0.0, end - cursor, endpoint=True)
+    return env
+
+
+class NoiseBedGenerator:
+    """Continuous stateful pink/brown noise and optional vinyl crackle generator."""
+
+    def __init__(
+        self,
+        sample_rate: int,
+        color: str = "pink",
+        crackle: float = 0.0,
+        rng: np.random.Generator | None = None,
+    ) -> None:
+        """
+        Initialize the continuous noise bed generator.
+
+        :param sample_rate: Output sample rate in Hz.
+        :param color: Noise color, either ``"pink"`` or ``"brown"``.
+        :param crackle: Vinyl crackle density from ``0.0`` (off) to ``1.0``.
+        :param rng: Optional NumPy random generator for deterministic output.
+        """
+        self._sample_rate = sample_rate
+        self._color = color.lower()
+        self._crackle = _clamp(crackle, 0.0, 1.0)
+        self._rng = rng if rng is not None else np.random.default_rng()
+        # Filter state preserved across render_frames calls for seamless output.
+        self._pink_b = np.zeros(7, dtype=np.float64)
+        self._brown_state = 0.0
+
+    def render_frames(self, num_frames: int) -> NDArray[np.float32]:
+        """
+        Render the next contiguous block of mono noise-bed samples.
+
+        :param num_frames: Number of audio samples to produce.
+        """
+        if num_frames <= 0:
+            return np.zeros(0, dtype=np.float32)
+
+        white = self._rng.standard_normal(num_frames).astype(np.float64)
+        out = self._step_brown(white) if self._color == "brown" else self._step_pink(white)
+
+        if self._crackle > 0.0:
+            # Sparse impulses (~3-18 pops/sec depending on crackle setting).
+            prob = (3.0 + 15.0 * self._crackle) / self._sample_rate
+            hits = self._rng.random(num_frames) < prob
+            if np.any(hits):
+                pop_amps = self._rng.uniform(0.18, 0.65, size=int(np.sum(hits)))
+                pop_signs = self._rng.choice([-1.0, 1.0], size=int(np.sum(hits)))
+                out[hits] += pop_amps * pop_signs
+
+        return np.clip(out, -1.0, 1.0).astype(np.float32)
+
+    def _step_pink(self, white: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Apply Paul Kellet's stateful pink-noise filter bank."""
+        out = np.empty_like(white)
+        b0, b1, b2, b3, b4, b5, b6 = (float(x) for x in self._pink_b)
+        for i in range(white.size):
+            w = float(white[i])
+            b0 = 0.99886 * b0 + w * 0.0555179
+            b1 = 0.99332 * b1 + w * 0.0750759
+            b2 = 0.96900 * b2 + w * 0.1538520
+            b3 = 0.86650 * b3 + w * 0.3104856
+            b4 = 0.55000 * b4 + w * 0.5329522
+            b5 = -0.7616 * b5 - w * 0.0168980
+            out[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.055
+            b6 = w * 0.115926
+        self._pink_b[:] = (b0, b1, b2, b3, b4, b5, b6)
+        return out
+
+    def _step_brown(self, white: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Apply a leaky integrator for warm, drift-free brown noise."""
+        out = np.empty_like(white)
+        state = self._brown_state
+        for i in range(white.size):
+            state = (state + 0.02 * float(white[i])) / 1.02
+            out[i] = state * 2.2
+        self._brown_state = state
+        return out

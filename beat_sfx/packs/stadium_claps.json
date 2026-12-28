@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "id": "stadium_claps",
+  "name": "Stadium Claps",
+  "description": "Multi-burst synthesized handclaps on the backbeat (2 and 4).",
+  "bpm_bounds": { "min": 70, "max": 150 },
+  "humanize_ms": 5,
+  "layers": [
+    {
+      "type": "synth",
+      "engine": "drum_808",
+      "subdivision": 1,
+      "pattern": [0.0, 1.0, 0.0, 0.92],
+      "pan": 0.0,
+      "gain": 0.8,
+      "params": {
+        "mode": "clap",
+        "decay_ms": 180
+      }
+    }
+  ]
+}
