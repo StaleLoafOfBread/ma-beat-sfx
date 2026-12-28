@@ -16,6 +16,7 @@ from collections.abc import AsyncGenerator, Callable
 from contextlib import suppress
 from functools import partial
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from aiohttp import web
 from music_assistant_models.config_entries import ConfigEntry, ConfigValueOption
@@ -295,13 +296,19 @@ class BeatSfxProvider(MusicProvider):
         _ = media_type
         if item_id not in self._packs:
             raise MediaNotFoundError(f"Unknown sound effect: {item_id}")
+        parsed = urlsplit(self.mass.streams.base_url)
+        stream_base = (
+            f"{parsed.scheme or 'http'}://127.0.0.1:{parsed.port}"
+            if parsed.port
+            else self.mass.streams.base_url
+        )
         return StreamDetails(
             provider=self.instance_id,
             item_id=item_id,
             audio_format=self._audio_format(),
             media_type=MediaType.SOUND_EFFECT,
             stream_type=StreamType.HTTP,
-            path=f"{self.mass.streams.base_url}{STREAM_ROUTE_PREFIX}/{item_id}.wav",
+            path=f"{stream_base}{STREAM_ROUTE_PREFIX}/{item_id}.wav",
             allow_seek=False,
             can_seek=False,
         )

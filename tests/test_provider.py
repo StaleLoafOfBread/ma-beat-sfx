@@ -37,7 +37,7 @@ async def test_sound_effects_and_http_stream(mass: MusicAssistant) -> None:
     details = await provider.get_stream_details("sleigh_bells", MediaType.SOUND_EFFECT)
     assert details.stream_type == StreamType.HTTP
     assert isinstance(details.path, str)
-    assert details.path.startswith(mass.streams.base_url)
+    assert details.path.endswith("/beat_sfx/stream/sleigh_bells.wav")
 
     async with mass.http_session.get(details.path) as response:
         assert response.status == 200
