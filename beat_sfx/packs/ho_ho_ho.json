@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "id": "ho_ho_ho",
+  "name": "Ho Ho Ho!",
+  "description": "Formant-synthesized bass-baritone 'Ho Ho Ho!' laugh on beat 1 every 4 bars.",
+  "bpm_bounds": { "min": 75, "max": 145 },
+  "humanize_ms": 0,
+  "layers": [
+    {
+      "type": "synth",
+      "engine": "ho_ho_ho",
+      "subdivision": 1,
+      "pattern": [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+      "pan": 0.0,
+      "gain": 0.90,
+      "params": {
+        "base_f0_hz": 118
+      }
+    }
+  ]
+}

@@ -102,6 +102,7 @@ ENGINE_FM_BELL: Final[str] = "fm_bell"
 ENGINE_DRUM_808: Final[str] = "drum_808"
 ENGINE_OSC_ADSR: Final[str] = "osc_adsr"
 ENGINE_NOISE_BED: Final[str] = "noise_bed"
+ENGINE_HO_HO_HO: Final[str] = "ho_ho_ho"
 VALID_SYNTH_ENGINES: Final[frozenset[str]] = frozenset(
     {
         ENGINE_SLEIGH_BELLS,
@@ -109,6 +110,7 @@ VALID_SYNTH_ENGINES: Final[frozenset[str]] = frozenset(
         ENGINE_DRUM_808,
         ENGINE_OSC_ADSR,
         ENGINE_NOISE_BED,
+        ENGINE_HO_HO_HO,
     }
 )
 
@@ -210,6 +212,14 @@ DEFAULT_OSC_DECAY_MS: Final[float] = 60.0
 DEFAULT_OSC_SUSTAIN: Final[float] = 0.0
 DEFAULT_OSC_RELEASE_MS: Final[float] = 120.0
 DEFAULT_OSC_HOLD_MS: Final[float] = 40.0
+
+# Formant-synthesized jolly bass-baritone "Ho Ho Ho!" constants.
+HO_BASE_F0_HZ: Final[float] = 118.0
+HO_FORMANTS_START_HZ: Final[tuple[float, float, float]] = (460.0, 840.0, 2350.0)
+HO_FORMANTS_END_HZ: Final[tuple[float, float, float]] = (360.0, 680.0, 2240.0)
+HO_FORMANT_BWS_HZ: Final[tuple[float, float, float]] = (75.0, 110.0, 180.0)
+HO_FORMANT_GAINS: Final[tuple[float, float, float]] = (1.0, 0.55, 0.22)
+HO_POOL_SIZE: Final[int] = 4
 
 # WAV decoding and resampling limits.
 PCM_16_SCALE: Final[float] = 32768.0

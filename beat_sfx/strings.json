@@ -62,6 +62,10 @@
       "more_cowbell": {
         "name": "More Cowbell",
         "description": "Metallic dual-tone cowbell groove on quarter notes."
+      },
+      "ho_ho_ho": {
+        "name": "Ho Ho Ho!",
+        "description": "Formant-synthesized bass-baritone 'Ho Ho Ho!' laugh on beat 1 every 4 bars."
       }
     }
   }

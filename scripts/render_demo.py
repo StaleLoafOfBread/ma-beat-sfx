@@ -36,6 +36,7 @@ from beat_sfx.const import (  # noqa: E402
     DEFAULT_SAMPLE_RATE,
     ENGINE_DRUM_808,
     ENGINE_FM_BELL,
+    ENGINE_HO_HO_HO,
     ENGINE_NOISE_BED,
     ENGINE_OSC_ADSR,
     ENGINE_SLEIGH_BELLS,
@@ -57,6 +58,7 @@ from beat_sfx.synth import (  # noqa: E402
     NoiseBedGenerator,
     render_drum_808,
     render_fm_bell,
+    render_ho_ho_ho,
     render_osc_adsr,
     render_sleigh_bell_pool,
 )
@@ -169,6 +171,9 @@ def _render_synth_hit(
         buf = render_osc_adsr(
             ctx.sample_rate, freq_hz=freq_hz, accent=accent, params=layer.params, rng=ctx.rng
         )
+        return buf, layer.gain
+    if layer.engine == ENGINE_HO_HO_HO:
+        buf = render_ho_ho_ho(ctx.sample_rate, accent=accent, params=layer.params, rng=ctx.rng)
         return buf, layer.gain
     return None
 

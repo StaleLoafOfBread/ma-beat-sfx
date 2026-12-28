@@ -8,6 +8,7 @@ from beat_sfx.synth import (
     NoiseBedGenerator,
     render_drum_808,
     render_fm_bell,
+    render_ho_ho_ho,
     render_osc_adsr,
     render_sleigh_bell_pool,
     render_sleigh_bells,
@@ -34,6 +35,7 @@ def test_all_engines_return_finite_float32_under_unit_peak() -> None:
         render_osc_adsr(
             SAMPLE_RATE, freq_hz=440.0, accent=0.8, params={"waveform": "saw"}, rng=rng
         ),
+        render_ho_ho_ho(SAMPLE_RATE, accent=0.95, rng=rng),
     ]
     for buf in buffers:
         assert buf.samples.dtype == np.float32
