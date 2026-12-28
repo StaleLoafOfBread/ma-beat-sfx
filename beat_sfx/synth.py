@@ -215,8 +215,9 @@ def _phisem_resonate(  # noqa: PLR0913
         raw[n] = acc
 
     if skip_eq:
-        # Preserve the strong 2.5 kHz body and 10 kHz peak of the Kawai-style bell.
-        return _highpass_diff(raw.astype(np.float32), mix=0.22)
+        # Remove DC/low-frequency bias from unipolar PhISEM impulses while preserving 2.5 kHz body.
+        dc_removed = raw - np.mean(raw)
+        return _highpass_diff(dc_removed.astype(np.float32), mix=0.92)
 
     # Two-zero FIR equalizer (y[n] = x[n] - x[n-2]) clears low mud and Nyquist fizz.
     eq = np.empty_like(raw)
