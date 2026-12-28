@@ -521,6 +521,19 @@ def _build_layer_bank(  # noqa: PLR0913
         )
         return LayerBank(accent_pool=accent_pool, normal_pool=normal_pool)
 
+    # Pre-render a varied round-robin pool for unpitched FM bells, cowbells, and woodblocks.
+    if layer.engine == ENGINE_FM_BELL and not layer.key_sync:
+        freq_hz = float(layer.params.get("freq_hz", 523.25))
+        accent_pool = tuple(
+            render_fm_bell(sample_rate, freq_hz=freq_hz, accent=1.0, params=layer.params, rng=rng)
+            for _ in range(DEFAULT_DRUM_POOL_SIZE)
+        )
+        normal_pool = tuple(
+            render_fm_bell(sample_rate, freq_hz=freq_hz, accent=0.72, params=layer.params, rng=rng)
+            for _ in range(DEFAULT_DRUM_POOL_SIZE)
+        )
+        return LayerBank(accent_pool=accent_pool, normal_pool=normal_pool)
+
     return _build_pitched_layer_bank(
         layer,
         sample_rate,

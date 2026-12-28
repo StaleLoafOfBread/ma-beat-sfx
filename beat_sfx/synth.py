@@ -313,25 +313,31 @@ def render_fm_bell(
     :param rng: Optional NumPy random generator.
     """
     cfg = params or {}
-    _ = rng
+    gen = rng if rng is not None else np.random.default_rng()
     level = _clamp(accent, MIN_ACCENT, MAX_ACCENT)
     preset = str(cfg.get("preset", "")).lower()
 
     if preset == "cowbell":
-        return _render_cowbell(sample_rate, level, cfg)
+        return _render_cowbell(sample_rate, level, cfg, gen)
     if preset == "woodblock":
-        return _render_woodblock(sample_rate, freq_hz, level, cfg)
+        return _render_woodblock(sample_rate, freq_hz, level, cfg, gen)
 
-    ratio = float(cfg.get("ratio", DEFAULT_FM_RATIO))
-    mod_index = float(cfg.get("mod_index", DEFAULT_FM_MOD_INDEX)) * (0.7 + 0.4 * level)
-    mod_decay_ms = float(cfg.get("mod_decay_ms", DEFAULT_FM_MOD_DECAY_MS))
-    decay_ms = float(cfg.get("decay_ms", DEFAULT_FM_DECAY_MS))
+    ratio = float(cfg.get("ratio", DEFAULT_FM_RATIO)) * float(gen.uniform(0.992, 1.008))
+    mod_index = (
+        float(cfg.get("mod_index", DEFAULT_FM_MOD_INDEX))
+        * (0.7 + 0.4 * level)
+        * float(gen.uniform(0.88, 1.12))
+    )
+    mod_decay_ms = float(cfg.get("mod_decay_ms", DEFAULT_FM_MOD_DECAY_MS)) * float(
+        gen.uniform(0.88, 1.12)
+    )
+    decay_ms = float(cfg.get("decay_ms", DEFAULT_FM_DECAY_MS)) * float(gen.uniform(0.90, 1.10))
 
     duration_ms = max(40.0, decay_ms * 1.4)
     num_samples = max(1, _ms_to_samples(duration_ms, sample_rate))
     t = np.arange(num_samples, dtype=np.float64) / sample_rate
 
-    carrier_freq = max(30.0, float(freq_hz))
+    carrier_freq = max(30.0, float(freq_hz) * float(gen.uniform(0.996, 1.004)))
     mod_freq = carrier_freq * ratio
     mod_env = mod_index * np.exp(-t / max(0.005, mod_decay_ms / MS_PER_SECOND))
     phase = _TWO_PI * carrier_freq * t + mod_env * np.sin(_TWO_PI * mod_freq * t)
@@ -353,20 +359,22 @@ def _render_cowbell(
     sample_rate: int,
     level: float,
     cfg: dict[str, Any],
+    rng: np.random.Generator | None = None,
 ) -> RenderBuffer:
     """Render an acoustic steel cowbell using modal synthesis and a stick transient."""
-    decay_ms = float(cfg.get("decay_ms", COWBELL_DECAY_MS))
+    gen = rng if rng is not None else np.random.default_rng()
+    decay_ms = float(cfg.get("decay_ms", COWBELL_DECAY_MS)) * float(gen.uniform(0.90, 1.10))
     decay_sec = max(0.025, decay_ms / MS_PER_SECOND)
     num_samples = max(1, _ms_to_samples(decay_ms * 2.2, sample_rate))
     t = np.arange(num_samples, dtype=np.float64) / float(sample_rate)
-    low_hz = float(cfg.get("freq_low_hz", COWBELL_FREQ_LOW_HZ))
-    high_hz = float(cfg.get("freq_high_hz", COWBELL_FREQ_HIGH_HZ))
-    rng = np.random.default_rng()
+    low_hz = float(cfg.get("freq_low_hz", COWBELL_FREQ_LOW_HZ)) * float(gen.uniform(0.992, 1.008))
+    high_hz = float(cfg.get("freq_high_hz", COWBELL_FREQ_HIGH_HZ)) * float(gen.uniform(0.992, 1.008))
     nyquist_limit = sample_rate * 0.45
 
     # Subtle initial pitch bend simulates the shell snapping slightly sharp under stick impact.
     pitch_tau = max(0.002, COWBELL_PITCH_ENV_MS / MS_PER_SECOND)
-    pitch_env = 1.0 + COWBELL_PITCH_ENV_PCT * np.exp(-t / pitch_tau)
+    pitch_pct = COWBELL_PITCH_ENV_PCT * float(gen.uniform(0.75, 1.25))
+    pitch_env = 1.0 + pitch_pct * np.exp(-t / pitch_tau)
     phase_scale = np.cumsum(pitch_env) / float(sample_rate)
 
     body = np.zeros(num_samples, dtype=np.float64)
@@ -377,15 +385,25 @@ def _render_cowbell(
         (high_hz * 1.005, 0.30, 0.72),
     ):
         if freq < nyquist_limit:
-            f_jitter = freq * float(rng.uniform(0.996, 1.004))
-            body += amp * np.exp(-t / (decay_sec * d_scale)) * np.sin(_TWO_PI * f_jitter * phase_scale)
+            f_jitter = freq * float(gen.uniform(0.996, 1.004))
+            body += (
+                amp
+                * float(gen.uniform(0.90, 1.10))
+                * np.exp(-t / (decay_sec * d_scale))
+                * np.sin(_TWO_PI * f_jitter * phase_scale)
+            )
 
     # Inharmonic upper shell modes decay progressively faster than the hollow body.
     for ratio, amp, d_scale in COWBELL_SHELL_MODES[1:]:
-        freq = low_hz * ratio * float(rng.uniform(0.993, 1.007))
+        freq = low_hz * ratio * float(gen.uniform(0.993, 1.007))
         if freq < nyquist_limit:
             mode_tau = max(0.006, decay_sec * d_scale)
-            body += amp * np.exp(-t / mode_tau) * np.sin(_TWO_PI * freq * phase_scale)
+            body += (
+                amp
+                * float(gen.uniform(0.85, 1.15))
+                * np.exp(-t / mode_tau)
+                * np.sin(_TWO_PI * freq * phase_scale)
+            )
 
     # Soft steel nonlinearity on the hard impact.
     body = np.tanh(body * 0.95)
@@ -393,11 +411,16 @@ def _render_cowbell(
     # Wooden drumstick transient: short high-mid noise burst + resonant wood click.
     stick_tau = max(0.0015, COWBELL_STICK_DECAY_MS / MS_PER_SECOND)
     stick_env = np.exp(-t / stick_tau)
-    stick_click = np.sin(_TWO_PI * COWBELL_STICK_CLICK_HZ * t) * stick_env
-    noise_burst = _bandpass_noise(num_samples, sample_rate, 1800.0, 6200.0, rng) * np.exp(
+    stick_hz = COWBELL_STICK_CLICK_HZ * float(gen.uniform(0.96, 1.04))
+    stick_click = np.sin(_TWO_PI * stick_hz * t) * stick_env
+    noise_low = 1800.0 * float(gen.uniform(0.92, 1.08))
+    noise_high = 6200.0 * float(gen.uniform(0.92, 1.08))
+    noise_burst = _bandpass_noise(num_samples, sample_rate, noise_low, noise_high, gen) * np.exp(
         -t / (stick_tau * 1.6)
     )
-    combined = body + COWBELL_STICK_MIX * stick_click + COWBELL_NOISE_MIX * noise_burst
+    stick_mix = COWBELL_STICK_MIX * float(gen.uniform(0.80, 1.20))
+    noise_mix = COWBELL_NOISE_MIX * float(gen.uniform(0.75, 1.25))
+    combined = body + stick_mix * stick_click + noise_mix * noise_burst
 
     # Crisp 0.8 ms attack and smooth 10 ms tail fade prevent step clicks.
     attack_len = min(num_samples, max(1, _ms_to_samples(0.8, sample_rate)))
@@ -417,13 +440,20 @@ def _render_woodblock(
     freq_hz: float,
     level: float,
     cfg: dict[str, Any],
+    rng: np.random.Generator | None = None,
 ) -> RenderBuffer:
     """Render a crisp resonant woodblock click suitable for metronomes."""
-    decay_ms = float(cfg.get("decay_ms", WOODBLOCK_DECAY_MS))
+    gen = rng if rng is not None else np.random.default_rng()
+    decay_ms = float(cfg.get("decay_ms", WOODBLOCK_DECAY_MS)) * float(gen.uniform(0.88, 1.12))
     num_samples = max(1, _ms_to_samples(decay_ms * 2.2, sample_rate))
     t = np.arange(num_samples, dtype=np.float64) / sample_rate
-    base_hz = max(120.0, float(cfg.get("freq_hz", freq_hz or WOODBLOCK_DEFAULT_FREQ_HZ)))
-    body = np.sin(_TWO_PI * base_hz * t) + 0.35 * np.sin(_TWO_PI * base_hz * 1.48 * t)
+    base_hz = max(
+        120.0,
+        float(cfg.get("freq_hz", freq_hz or WOODBLOCK_DEFAULT_FREQ_HZ))
+        * float(gen.uniform(0.985, 1.015)),
+    )
+    overtone_ratio = 1.48 * float(gen.uniform(0.985, 1.015))
+    body = np.sin(_TWO_PI * base_hz * t) + 0.35 * np.sin(_TWO_PI * base_hz * overtone_ratio * t)
     env = np.exp(-t / max(0.008, decay_ms / MS_PER_SECOND))
     attack_len = min(num_samples, max(1, _ms_to_samples(1.2, sample_rate)))
     env[:attack_len] *= np.linspace(0.0, 1.0, attack_len, endpoint=False)
@@ -455,7 +485,7 @@ def render_drum_808(
     mode = str(cfg.get("mode", "clap")).lower()
 
     if mode == "kick":
-        return _render_808_kick(sample_rate, level, cfg)
+        return _render_808_kick(sample_rate, level, cfg, gen)
     if mode in ("clap", "snare"):
         return _render_808_clap(sample_rate, level, cfg, gen, include_tone=mode == "snare")
     if mode in ("shaker", "hat"):
@@ -463,12 +493,22 @@ def render_drum_808(
     raise ValueError(f"Unsupported drum_808 mode: {mode!r}")
 
 
-def _render_808_kick(sample_rate: int, level: float, cfg: dict[str, Any]) -> RenderBuffer:
-    """Render a pitch-swept sine kick drum."""
-    start_hz = float(cfg.get("start_hz", DRUM_KICK_START_HZ))
-    end_hz = float(cfg.get("end_hz", DRUM_KICK_END_HZ))
-    pitch_decay_ms = float(cfg.get("pitch_decay_ms", DRUM_KICK_PITCH_DECAY_MS))
-    amp_decay_ms = float(cfg.get("decay_ms", DRUM_KICK_AMP_DECAY_MS))
+def _render_808_kick(
+    sample_rate: int,
+    level: float,
+    cfg: dict[str, Any],
+    rng: np.random.Generator | None = None,
+) -> RenderBuffer:
+    """Render a pitch-swept sine kick drum with subtle organic variance."""
+    gen = rng if rng is not None else np.random.default_rng()
+    start_hz = float(cfg.get("start_hz", DRUM_KICK_START_HZ)) * float(gen.uniform(0.96, 1.04))
+    end_hz = float(cfg.get("end_hz", DRUM_KICK_END_HZ)) * float(gen.uniform(0.98, 1.02))
+    pitch_decay_ms = float(cfg.get("pitch_decay_ms", DRUM_KICK_PITCH_DECAY_MS)) * float(
+        gen.uniform(0.90, 1.10)
+    )
+    amp_decay_ms = float(cfg.get("decay_ms", DRUM_KICK_AMP_DECAY_MS)) * float(
+        gen.uniform(0.92, 1.08)
+    )
 
     num_samples = max(1, _ms_to_samples(amp_decay_ms * 1.8, sample_rate))
     t = np.arange(num_samples, dtype=np.float64) / sample_rate
@@ -491,19 +531,26 @@ def _render_808_clap(
     include_tone: bool,
 ) -> RenderBuffer:
     """Render a multi-burst staggered handclap or snare hit."""
-    tail_decay_ms = float(cfg.get("decay_ms", DRUM_CLAP_TAIL_DECAY_MS))
+    tail_decay_ms = float(cfg.get("decay_ms", DRUM_CLAP_TAIL_DECAY_MS)) * float(
+        rng.uniform(0.90, 1.10)
+    )
     last_offset_ms = DRUM_CLAP_BURST_OFFSETS_MS[-1]
-    num_samples = max(1, _ms_to_samples(last_offset_ms + tail_decay_ms * 2.4, sample_rate))
-    noise = _bandpass_noise(num_samples, sample_rate, 900.0, 4200.0, rng).astype(np.float64)
+    num_samples = max(1, _ms_to_samples(last_offset_ms + tail_decay_ms * 2.4 + 4.0, sample_rate))
+    low_hz = 900.0 * float(rng.uniform(0.92, 1.08))
+    high_hz = 4200.0 * float(rng.uniform(0.92, 1.08))
+    noise = _bandpass_noise(num_samples, sample_rate, low_hz, high_hz, rng).astype(np.float64)
 
     env = np.zeros(num_samples, dtype=np.float64)
     for idx, offset_ms in enumerate(DRUM_CLAP_BURST_OFFSETS_MS):
-        start = _ms_to_samples(offset_ms, sample_rate)
+        jitter_ms = float(rng.uniform(-2.0, 2.0)) if idx > 0 else 0.0
+        start = _ms_to_samples(max(0.0, offset_ms + jitter_ms), sample_rate)
         if start >= num_samples:
             continue
         t_local = np.arange(num_samples - start, dtype=np.float64) / sample_rate
         is_tail = idx == len(DRUM_CLAP_BURST_OFFSETS_MS) - 1
-        decay_ms = tail_decay_ms if is_tail else DRUM_CLAP_BURST_DECAY_MS
+        decay_ms = (
+            tail_decay_ms if is_tail else DRUM_CLAP_BURST_DECAY_MS * float(rng.uniform(0.85, 1.15))
+        )
         env[start:] += np.exp(-t_local / max(0.004, decay_ms / MS_PER_SECOND))
 
     out = noise * env
@@ -528,13 +575,15 @@ def _render_808_shaker(
     is_hat: bool,
 ) -> RenderBuffer:
     """Render a high-frequency shaker or closed hi-hat noise burst."""
-    duration_ms = float(cfg.get("duration_ms", DRUM_SHAKER_DURATION_MS))
+    duration_ms = float(cfg.get("duration_ms", DRUM_SHAKER_DURATION_MS)) * float(
+        rng.uniform(0.90, 1.10)
+    )
     num_samples = max(1, _ms_to_samples(duration_ms, sample_rate))
-    low_hz = 6200.0 if is_hat else 3600.0
-    high_hz = 13500.0 if is_hat else 10500.0
+    low_hz = (6200.0 if is_hat else 3600.0) * float(rng.uniform(0.94, 1.06))
+    high_hz = (13500.0 if is_hat else 10500.0) * float(rng.uniform(0.94, 1.06))
     noise = _bandpass_noise(num_samples, sample_rate, low_hz, high_hz, rng).astype(np.float64)
 
-    attack_ms = 2.0 if is_hat else max(8.0, duration_ms * 0.28)
+    attack_ms = (2.0 if is_hat else max(8.0, duration_ms * 0.28)) * float(rng.uniform(0.85, 1.15))
     attack_len = min(num_samples, max(1, _ms_to_samples(attack_ms, sample_rate)))
     t = np.arange(num_samples, dtype=np.float64) / sample_rate
     decay_sec = max(0.012, (duration_ms * 0.42) / MS_PER_SECOND)
@@ -567,13 +616,19 @@ def render_osc_adsr(
     :param rng: Unused; accepted for uniform engine signature.
     """
     cfg = params or {}
-    _ = rng
+    gen = rng if rng is not None else np.random.default_rng()
     level = _clamp(accent, MIN_ACCENT, MAX_ACCENT)
     waveform = str(cfg.get("waveform", "sine")).lower()
-    freq = max(20.0, float(freq_hz))
+    freq = max(20.0, float(freq_hz) * float(gen.uniform(0.9965, 1.0035)))
 
-    attack_n = _ms_to_samples(float(cfg.get("attack_ms", DEFAULT_OSC_ATTACK_MS)), sample_rate)
-    decay_n = _ms_to_samples(float(cfg.get("decay_ms", DEFAULT_OSC_DECAY_MS)), sample_rate)
+    attack_n = _ms_to_samples(
+        float(cfg.get("attack_ms", DEFAULT_OSC_ATTACK_MS)) * float(gen.uniform(0.90, 1.10)),
+        sample_rate,
+    )
+    decay_n = _ms_to_samples(
+        float(cfg.get("decay_ms", DEFAULT_OSC_DECAY_MS)) * float(gen.uniform(0.90, 1.10)),
+        sample_rate,
+    )
     hold_n = _ms_to_samples(float(cfg.get("hold_ms", DEFAULT_OSC_HOLD_MS)), sample_rate)
     release_n = _ms_to_samples(float(cfg.get("release_ms", DEFAULT_OSC_RELEASE_MS)), sample_rate)
     sustain = _clamp(float(cfg.get("sustain", DEFAULT_OSC_SUSTAIN)), 0.0, 1.0)
