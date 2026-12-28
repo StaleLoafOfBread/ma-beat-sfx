@@ -124,7 +124,7 @@ def test_sleigh_bell_peak_aligns_within_one_ms_of_beat() -> None:
 
 def test_phase_offset_shifts_hit_positions() -> None:
     """Positive phase offset shifts hits earlier; negative delays them."""
-    pack = load_packs()["metronome"]
+    pack = load_packs()["more_cowbell"]
     timing = TrackTiming(
         track_key="t1",
         bpm=120.0,
@@ -186,7 +186,7 @@ def test_pause_fades_to_silence_and_seek_resyncs() -> None:
 
 def test_unanalyzed_track_silent_vs_default_bpm() -> None:
     """Unanalyzed tracks honor ``silent`` vs ``default_bpm`` fallback."""
-    pack = load_packs()["metronome"]
+    pack = load_packs()["more_cowbell"]
     unanalyzed = TrackTiming(track_key="unknown", bpm=None, elapsed_sec=0.0, is_playing=True)
 
     silent_sched = PackScheduler(
@@ -261,7 +261,7 @@ def test_streaming_wav_header_gate_and_session() -> None:
     # Must exceed FFmpeg's -40 dB (0.01) silenceremove threshold.
     assert peak_norm > 0.012
 
-    pack = load_packs()["metronome"]
+    pack = load_packs()["more_cowbell"]
     timing = TrackTiming(track_key="t1", bpm=120.0, elapsed_sec=0.0, is_playing=True)
     session = OverlayStreamSession(
         pack=pack,

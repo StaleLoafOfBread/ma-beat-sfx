@@ -11,9 +11,6 @@ synthesis and optional user-supplied `.wav` sample packs.
 | `sleigh_bells` | Sleigh Bells | Synthesized sleigh bells on eighth notes with accented beats 1 and 3. |
 | `festive_chimes` | Sleigh Bells + Chimes (In Key) | Synthesized sleigh bells paired with key-matched FM chimes. |
 | `more_cowbell` | More Cowbell | Metallic dual-tone cowbell groove on quarter notes. |
-| `stadium_claps` | Stadium Claps | Multi-burst synthesized handclaps on the backbeat (2 and 4). |
-| `lofi_shaker` | Lo-Fi Shaker | Sixteenth-note shaker groove layered with a subtle vinyl noise bed. |
-| `metronome` | Practice Metronome | High woodblock on the downbeat and low woodblock on remaining beats. |
 
 ## Installation
 

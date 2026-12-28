@@ -15,9 +15,6 @@ EXPECTED_BUILTIN_PACKS = {
     "sleigh_bells",
     "festive_chimes",
     "more_cowbell",
-    "stadium_claps",
-    "lofi_shaker",
-    "metronome",
 }
 
 

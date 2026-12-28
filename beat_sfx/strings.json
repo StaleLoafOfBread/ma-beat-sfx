@@ -66,18 +66,6 @@
       "more_cowbell": {
         "name": "More Cowbell",
         "description": "Metallic dual-tone cowbell groove on quarter notes."
-      },
-      "stadium_claps": {
-        "name": "Stadium Claps",
-        "description": "Multi-burst synthesized handclaps on the backbeat (2 and 4)."
-      },
-      "lofi_shaker": {
-        "name": "Lo-Fi Shaker",
-        "description": "Sixteenth-note shaker groove layered with a subtle vinyl noise bed."
-      },
-      "metronome": {
-        "name": "Practice Metronome",
-        "description": "High woodblock on the downbeat and low woodblock on remaining beats."
       }
     }
   }
