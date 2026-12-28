@@ -8,6 +8,18 @@
       "command": "scripts/run.sh",
       "isBackground": true,
       "problemMatcher": []
+    },
+    {
+      "label": "Render All Synth Demos",
+      "detail": "Render all built-in synth packs into demo_out/ for quick auditioning",
+      "type": "shell",
+      "command": "uv run --no-project --with numpy python scripts/render_demo.py --all --bpm 120 --bars 8",
+      "group": "build",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      },
+      "problemMatcher": []
     }
   ]
 }
