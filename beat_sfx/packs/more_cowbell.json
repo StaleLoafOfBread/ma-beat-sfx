@@ -12,12 +12,12 @@
       "subdivision": 1,
       "pattern": [1.0, 0.75, 0.9, 0.75],
       "pan": 0.05,
-      "gain": 0.72,
+      "gain": 0.78,
       "params": {
         "preset": "cowbell",
-        "freq_low_hz": 540,
-        "freq_high_hz": 800,
-        "decay_ms": 240
+        "freq_low_hz": 545,
+        "freq_high_hz": 810,
+        "decay_ms": 210
       }
     }
   ]

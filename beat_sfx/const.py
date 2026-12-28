@@ -156,9 +156,25 @@ DEFAULT_FM_RATIO: Final[float] = 2.76
 DEFAULT_FM_MOD_INDEX: Final[float] = 3.2
 DEFAULT_FM_MOD_DECAY_MS: Final[float] = 260.0
 DEFAULT_FM_DECAY_MS: Final[float] = 850.0
-COWBELL_FREQ_LOW_HZ: Final[float] = 540.0
-COWBELL_FREQ_HIGH_HZ: Final[float] = 800.0
-COWBELL_DECAY_MS: Final[float] = 240.0
+COWBELL_FREQ_LOW_HZ: Final[float] = 545.0
+COWBELL_FREQ_HIGH_HZ: Final[float] = 810.0
+COWBELL_DECAY_MS: Final[float] = 210.0
+# Acoustic cowbell shell overtones relative to freq_low_hz: (ratio, amp, decay_scale).
+COWBELL_SHELL_MODES: Final[tuple[tuple[float, float, float], ...]] = (
+    (1.0, 0.90, 1.00),
+    (1.006, 0.35, 0.85),   # slight shell asymmetry beating
+    (2.04, 0.55, 0.52),
+    (2.51, 0.42, 0.38),
+    (3.12, 0.32, 0.25),
+    (4.18, 0.22, 0.16),
+    (5.45, 0.14, 0.10),
+)
+COWBELL_STICK_CLICK_HZ: Final[float] = 1950.0
+COWBELL_STICK_DECAY_MS: Final[float] = 4.5
+COWBELL_STICK_MIX: Final[float] = 0.45
+COWBELL_NOISE_MIX: Final[float] = 0.28
+COWBELL_PITCH_ENV_PCT: Final[float] = 0.015
+COWBELL_PITCH_ENV_MS: Final[float] = 12.0
 WOODBLOCK_DEFAULT_FREQ_HZ: Final[float] = 920.0
 WOODBLOCK_DECAY_MS: Final[float] = 75.0
 

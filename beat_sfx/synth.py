@@ -14,6 +14,13 @@ from .const import (
     COWBELL_DECAY_MS,
     COWBELL_FREQ_HIGH_HZ,
     COWBELL_FREQ_LOW_HZ,
+    COWBELL_NOISE_MIX,
+    COWBELL_PITCH_ENV_MS,
+    COWBELL_PITCH_ENV_PCT,
+    COWBELL_SHELL_MODES,
+    COWBELL_STICK_CLICK_HZ,
+    COWBELL_STICK_DECAY_MS,
+    COWBELL_STICK_MIX,
     DEFAULT_FM_DECAY_MS,
     DEFAULT_FM_FREQ_HZ,
     DEFAULT_FM_MOD_DECAY_MS,
@@ -347,31 +354,60 @@ def _render_cowbell(
     level: float,
     cfg: dict[str, Any],
 ) -> RenderBuffer:
-    """Render a classic dual-oscillator metallic cowbell."""
+    """Render an acoustic steel cowbell using modal synthesis and a stick transient."""
     decay_ms = float(cfg.get("decay_ms", COWBELL_DECAY_MS))
-    num_samples = max(1, _ms_to_samples(decay_ms * 1.8, sample_rate))
-    t = np.arange(num_samples, dtype=np.float64) / sample_rate
+    decay_sec = max(0.025, decay_ms / MS_PER_SECOND)
+    num_samples = max(1, _ms_to_samples(decay_ms * 2.2, sample_rate))
+    t = np.arange(num_samples, dtype=np.float64) / float(sample_rate)
     low_hz = float(cfg.get("freq_low_hz", COWBELL_FREQ_LOW_HZ))
     high_hz = float(cfg.get("freq_high_hz", COWBELL_FREQ_HIGH_HZ))
+    rng = np.random.default_rng()
+    nyquist_limit = sample_rate * 0.45
 
-    sq_low = np.sign(np.sin(_TWO_PI * low_hz * t))
-    sq_high = np.sign(np.sin(_TWO_PI * high_hz * t))
-    raw = (0.55 * sq_low + 0.45 * sq_high).astype(np.float64)
+    # Subtle initial pitch bend simulates the shell snapping slightly sharp under stick impact.
+    pitch_tau = max(0.002, COWBELL_PITCH_ENV_MS / MS_PER_SECOND)
+    pitch_env = 1.0 + COWBELL_PITCH_ENV_PCT * np.exp(-t / pitch_tau)
+    phase_scale = np.cumsum(pitch_env) / float(sample_rate)
 
-    # Band-pass shape around the body frequencies via FFT to tame harsh square harmonics.
-    spectrum = np.fft.rfft(raw)
-    freqs = np.fft.rfftfreq(num_samples, d=1.0 / sample_rate)
-    center = (low_hz + high_hz) * 0.5
-    bandwidth = max(420.0, high_hz - low_hz + 260.0)
-    mask = np.exp(-0.5 * ((freqs - center) / bandwidth) ** 2)
-    shaped = np.fft.irfft(spectrum * mask, n=num_samples)
+    body = np.zeros(num_samples, dtype=np.float64)
+    # Two strong hollow-body fundamentals + slight beating pair create the classic steel tone.
+    for freq, amp, d_scale in (
+        (low_hz, 1.00, 1.00),
+        (high_hz, 0.88, 0.86),
+        (high_hz * 1.005, 0.30, 0.72),
+    ):
+        if freq < nyquist_limit:
+            f_jitter = freq * float(rng.uniform(0.996, 1.004))
+            body += amp * np.exp(-t / (decay_sec * d_scale)) * np.sin(_TWO_PI * f_jitter * phase_scale)
 
-    env = np.exp(-t / max(0.015, decay_ms / MS_PER_SECOND))
-    click_len = min(num_samples, max(1, _ms_to_samples(3.0, sample_rate)))
-    env[:click_len] *= np.linspace(0.2, 1.0, click_len, endpoint=False)
-    target_peak = NORMALIZATION_CEILING * (0.4 + 0.6 * level)
+    # Inharmonic upper shell modes decay progressively faster than the hollow body.
+    for ratio, amp, d_scale in COWBELL_SHELL_MODES[1:]:
+        freq = low_hz * ratio * float(rng.uniform(0.993, 1.007))
+        if freq < nyquist_limit:
+            mode_tau = max(0.006, decay_sec * d_scale)
+            body += amp * np.exp(-t / mode_tau) * np.sin(_TWO_PI * freq * phase_scale)
+
+    # Soft steel nonlinearity on the hard impact.
+    body = np.tanh(body * 0.95)
+
+    # Wooden drumstick transient: short high-mid noise burst + resonant wood click.
+    stick_tau = max(0.0015, COWBELL_STICK_DECAY_MS / MS_PER_SECOND)
+    stick_env = np.exp(-t / stick_tau)
+    stick_click = np.sin(_TWO_PI * COWBELL_STICK_CLICK_HZ * t) * stick_env
+    noise_burst = _bandpass_noise(num_samples, sample_rate, 1800.0, 6200.0, rng) * np.exp(
+        -t / (stick_tau * 1.6)
+    )
+    combined = body + COWBELL_STICK_MIX * stick_click + COWBELL_NOISE_MIX * noise_burst
+
+    # Crisp 0.8 ms attack and smooth 10 ms tail fade prevent step clicks.
+    attack_len = min(num_samples, max(1, _ms_to_samples(0.8, sample_rate)))
+    combined[:attack_len] *= np.linspace(0.0, 1.0, attack_len, endpoint=False)
+    fade_len = min(num_samples // 4, max(8, _ms_to_samples(10.0, sample_rate)))
+    combined[-fade_len:] *= np.linspace(1.0, 0.0, fade_len)
+
+    target_peak = NORMALIZATION_CEILING * (0.42 + 0.58 * level)
     return RenderBuffer(
-        samples=_normalize((shaped * env).astype(np.float32), target_peak),
+        samples=_normalize(combined.astype(np.float32), target_peak),
         sample_rate=sample_rate,
     )
 
