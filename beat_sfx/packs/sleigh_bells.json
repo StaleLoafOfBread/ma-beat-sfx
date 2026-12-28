@@ -12,11 +12,11 @@
       "subdivision": 2,
       "pattern": [1.0, 0.42, 0.85, 0.42, 0.95, 0.42, 0.85, 0.42],
       "pan": 0.08,
-      "gain": 0.72,
+      "gain": 0.80,
       "params": {
-        "shake_ms": 70,
-        "pre_shake_ms": 22,
-        "tail_ms": 150,
+        "shake_ms": 75,
+        "pre_shake_ms": 26,
+        "tail_ms": 170,
         "brightness": 0.78
       }
     }

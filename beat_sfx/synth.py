@@ -42,18 +42,18 @@ from .const import (
     MIN_ACCENT,
     MS_PER_SECOND,
     NORMALIZATION_CEILING,
-    SLEIGH_BASE_FREQ_HZ,
-    SLEIGH_CLICK_MIX,
-    SLEIGH_DETUNE_CENTS_SIGMA,
-    SLEIGH_MAX_IMPACTS,
     SLEIGH_MAX_TEMPO_SCALE,
-    SLEIGH_MIN_IMPACTS,
     SLEIGH_MIN_TEMPO_SCALE,
-    SLEIGH_MODAL_DECAYS_MS,
-    SLEIGH_MODAL_RATIOS,
-    SLEIGH_MODAL_WEIGHTS,
+    SLEIGH_PHISEM_COLLISION_SCALE,
+    SLEIGH_PHISEM_FREQUENCIES_HZ,
+    SLEIGH_PHISEM_GAINS,
+    SLEIGH_PHISEM_NUM_BELLS_MAX,
+    SLEIGH_PHISEM_NUM_BELLS_MIN,
+    SLEIGH_PHISEM_RADIUS_44K,
+    SLEIGH_PHISEM_REF_SAMPLE_RATE,
+    SLEIGH_PHISEM_SOUND_DECAY_44K,
+    SLEIGH_PHISEM_VARY_FACTOR,
     SLEIGH_REFERENCE_BPM,
-    SLEIGH_SHIMMER_MIX,
     WOODBLOCK_DECAY_MS,
     WOODBLOCK_DEFAULT_FREQ_HZ,
 )
@@ -130,42 +130,72 @@ def _tempo_scale(bpm: float | None) -> float:
     )
 
 
-def _sleigh_impact_grain(
+def _phisem_resonate(
+    energy: NDArray[np.float64],
     sample_rate: int,
-    grain_samples: int,
+    anchor_idx: int,
+    num_bells: float,
     brightness: float,
     rng: np.random.Generator,
 ) -> NDArray[np.float32]:
-    """Render one stochastic jingle collision using inharmonic metallic modes."""
-    t = np.arange(grain_samples, dtype=np.float64) / sample_rate
-    grain = np.zeros(grain_samples, dtype=np.float64)
-    base_freq = SLEIGH_BASE_FREQ_HZ * float(rng.uniform(0.92, 1.12))
+    """Run Perry Cook's PhISEM parallel resonator bank over a shake energy curve."""
+    total_samples = energy.size
+    rate_scale = SLEIGH_PHISEM_REF_SAMPLE_RATE / float(sample_rate)
+    radius = SLEIGH_PHISEM_RADIUS_44K**rate_scale
+    sound_decay = SLEIGH_PHISEM_SOUND_DECAY_44K**rate_scale
+    base_prob = min(0.95, max(0.0, num_bells / SLEIGH_PHISEM_COLLISION_SCALE))
+    hit_prob = 1.0 - (1.0 - base_prob) ** rate_scale
+
     nyquist_limit = sample_rate * 0.46
+    bright_shift = 0.88 + 0.24 * brightness
+    base_freqs = [
+        min(nyquist_limit, freq * bright_shift) for freq in SLEIGH_PHISEM_FREQUENCIES_HZ
+    ]
+    gains = list(SLEIGH_PHISEM_GAINS)
+    two_pi_over_sr = _TWO_PI / float(sample_rate)
+    a2 = radius * radius
+    a1 = [-2.0 * radius * math.cos(two_pi_over_sr * freq) for freq in base_freqs]
+    y1 = [0.0] * len(base_freqs)
+    y2 = [0.0] * len(base_freqs)
 
-    for ratio, base_weight, base_decay_ms in zip(
-        SLEIGH_MODAL_RATIOS,
-        SLEIGH_MODAL_WEIGHTS,
-        SLEIGH_MODAL_DECAYS_MS,
-        strict=True,
-    ):
-        detune_cents = float(rng.normal(0.0, SLEIGH_DETUNE_CENTS_SIGMA))
-        freq = base_freq * ratio * (2.0 ** (detune_cents / 1200.0))
-        if freq >= nyquist_limit:
-            continue
-        # Brightness boosts upper partials above 4 kHz without altering pitch structure.
-        spectral_tilt = 0.65 + 0.7 * brightness if freq >= 4000.0 else 0.9
-        amp = base_weight * spectral_tilt * float(rng.uniform(0.65, 1.35))
-        decay_sec = max(0.012, (base_decay_ms / MS_PER_SECOND) * float(rng.uniform(0.75, 1.25)))
-        phase = float(rng.uniform(0.0, _TWO_PI))
-        grain += amp * np.exp(-t / decay_sec) * np.sin(_TWO_PI * freq * t + phase)
+    # Pre-draw stochastic collision mask and jitter so the inner loop stays lightweight.
+    hits = rng.random(total_samples) < hit_prob
+    hits[0] = True
+    if 0 <= anchor_idx < total_samples:
+        hits[anchor_idx] = True
+    jitters = rng.uniform(-1.0, 1.0, size=(total_samples, len(base_freqs)))
 
-    # Short high-passed noise transient simulates metal-on-metal pellet strike.
-    click_len = min(grain_samples, max(8, _ms_to_samples(6.0, sample_rate)))
-    click_env = np.exp(-np.arange(click_len, dtype=np.float64) / max(1.0, click_len * 0.25))
-    click_noise = rng.standard_normal(click_len).astype(np.float32)
-    click = _highpass_diff(click_noise, mix=0.95) * click_env.astype(np.float32)
-    grain[:click_len] += click.astype(np.float64) * (SLEIGH_CLICK_MIX * (0.6 + 0.8 * brightness))
-    return grain.astype(np.float32)
+    raw = np.empty(total_samples, dtype=np.float64)
+    snd_level = 0.0
+    n_modes = len(base_freqs)
+    for n in range(total_samples):
+        e = float(energy[n])
+        if hits[n]:
+            snd_level += e
+            for m in range(n_modes):
+                f = min(
+                    nyquist_limit,
+                    base_freqs[m] * (1.0 + SLEIGH_PHISEM_VARY_FACTOR * float(jitters[n, m])),
+                )
+                a1[m] = -2.0 * radius * math.cos(two_pi_over_sr * f)
+        exc = snd_level
+        snd_level *= sound_decay
+        acc = 0.0
+        for m in range(n_modes):
+            out = gains[m] * exc - a1[m] * y1[m] - a2 * y2[m]
+            y2[m] = y1[m]
+            y1[m] = out
+            acc += out
+        raw[n] = acc
+
+    # Two-zero FIR equalizer (y[n] = x[n] - x[n-2]) clears low mud and Nyquist fizz.
+    eq = np.empty_like(raw)
+    eq[0] = raw[0]
+    if total_samples > 1:
+        eq[1] = raw[1]
+    if total_samples > 2:
+        eq[2:] = raw[2:] - raw[:-2]
+    return eq.astype(np.float32)
 
 
 def render_sleigh_bells(
@@ -175,7 +205,7 @@ def render_sleigh_bells(
     rng: np.random.Generator | None = None,
 ) -> RenderBuffer:
     """
-    Synthesize a single organic sleigh-bell shake using stochastic modal synthesis.
+    Synthesize an organic sleigh-bell shake using Perry Cook's PhISEM model.
 
     Produces a pre-shake ramp-in leading up to ``anchor_offset_samples`` so the
     scheduler aligns the perceptual peak squarely on the beat timestamp.
@@ -198,7 +228,7 @@ def render_sleigh_bells(
     )
     tail_ms = float(cfg.get("tail_ms", DEFAULT_SLEIGH_TAIL_MS)) * max(0.7, scale)
     brightness = _clamp(
-        float(cfg.get("brightness", DEFAULT_SLEIGH_BRIGHTNESS)) * (0.72 + 0.35 * level),
+        float(cfg.get("brightness", DEFAULT_SLEIGH_BRIGHTNESS)) * (0.78 + 0.25 * level),
         0.1,
         1.0,
     )
@@ -208,39 +238,27 @@ def render_sleigh_bells(
     tail_samples = max(1, _ms_to_samples(tail_ms, sample_rate))
     total_samples = shake_samples + tail_samples
 
-    num_impacts = round(SLEIGH_MIN_IMPACTS + (SLEIGH_MAX_IMPACTS - SLEIGH_MIN_IMPACTS) * level)
-    buffer = np.zeros(total_samples, dtype=np.float32)
-
-    # Distribute impacts across the shake window, weighted toward the nominal beat peak.
-    for _ in range(num_impacts):
-        norm_pos = float(gen.beta(2.2, 2.0))
-        start_idx = round(norm_pos * (shake_samples - 1))
-        grain_len = min(
-            total_samples - start_idx,
-            max(32, _ms_to_samples(float(gen.uniform(40.0, 90.0)), sample_rate)),
-        )
-        # Impacts closer to the beat anchor carry more kinetic energy.
-        dist_from_peak = abs(start_idx - pre_samples) / max(1.0, shake_samples)
-        impact_gain = max(0.25, 1.0 - 0.65 * dist_from_peak) * float(gen.uniform(0.7, 1.2))
-        grain = _sleigh_impact_grain(sample_rate, grain_len, brightness, gen)
-        buffer[start_idx : start_idx + grain_len] += grain * impact_gain
-
-    # Shape macro envelope: smooth pre-shake ramp peaking right at anchor_offset_samples.
-    env = np.ones(total_samples, dtype=np.float64)
+    # Macro shake energy: pre-shake acceleration ramp, sharp snap on beat, fast settle tail.
+    energy = np.empty(total_samples, dtype=np.float64)
     ramp_x = np.linspace(0.0, 1.0, pre_samples, endpoint=False, dtype=np.float64)
-    env[:pre_samples] = 0.08 + 0.92 * (ramp_x**1.8)
+    energy[:pre_samples] = 0.06 + 0.94 * (ramp_x**2.0)
     post_len = total_samples - pre_samples
-    post_t = np.arange(post_len, dtype=np.float64) / sample_rate
-    env_decay_sec = max(0.035, (tail_ms * 0.42) / MS_PER_SECOND)
-    env[pre_samples:] = np.exp(-post_t / env_decay_sec)
+    post_t = np.arange(post_len, dtype=np.float64) / float(sample_rate)
+    decay_sec = max(0.025, (tail_ms * 0.34) / MS_PER_SECOND)
+    energy[pre_samples:] = np.exp(-post_t / decay_sec)
 
-    # Blend subtle high-frequency metallic air shimmer into the modal cluster.
-    shimmer = _bandpass_noise(total_samples, sample_rate, 5500.0, 13500.0, gen)
-    blended = (buffer + shimmer * SLEIGH_SHIMMER_MIX) * env.astype(np.float32)
-    shaped = _highpass_diff(blended, mix=0.72)
+    num_bells = SLEIGH_PHISEM_NUM_BELLS_MIN + (
+        SLEIGH_PHISEM_NUM_BELLS_MAX - SLEIGH_PHISEM_NUM_BELLS_MIN
+    ) * level
+    rendered = _phisem_resonate(energy, sample_rate, pre_samples, num_bells, brightness, gen)
+
+    # Apply a smooth tail fade-out over the last 10 ms to avoid truncation clicks.
+    fade_len = min(total_samples // 4, max(16, _ms_to_samples(10.0, sample_rate)))
+    rendered[-fade_len:] *= np.linspace(1.0, 0.0, fade_len, dtype=np.float32)
+
     target_peak = NORMALIZATION_CEILING * (0.42 + 0.58 * level)
     return RenderBuffer(
-        samples=_normalize(shaped, target_peak),
+        samples=_normalize(rendered, target_peak),
         sample_rate=sample_rate,
         anchor_offset_samples=pre_samples,
     )

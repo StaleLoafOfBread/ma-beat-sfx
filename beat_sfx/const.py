@@ -93,25 +93,22 @@ DEFAULT_SLEIGH_TAIL_MS: Final[float] = 220.0
 SLEIGH_REFERENCE_BPM: Final[float] = 120.0
 SLEIGH_MIN_TEMPO_SCALE: Final[float] = 0.55
 SLEIGH_MAX_TEMPO_SCALE: Final[float] = 1.25
-SLEIGH_MIN_IMPACTS: Final[int] = 32
-SLEIGH_MAX_IMPACTS: Final[int] = 60
-# Base fundamental around 4.8 kHz places partials cleanly in the 4.8-14 kHz jingle shimmer band.
-SLEIGH_BASE_FREQ_HZ: Final[float] = 4800.0
-SLEIGH_MODAL_RATIOS: Final[tuple[float, ...]] = (1.0, 1.37, 1.53, 1.94, 2.14, 2.63, 2.89, 3.67)
-SLEIGH_MODAL_WEIGHTS: Final[tuple[float, ...]] = (0.45, 0.55, 0.95, 1.0, 0.9, 0.75, 0.58, 0.35)
-SLEIGH_MODAL_DECAYS_MS: Final[tuple[float, ...]] = (
-    42.0,
-    36.0,
-    32.0,
-    28.0,
-    24.0,
-    20.0,
-    16.0,
-    13.0,
+# Perry Cook PhISEM sleigh bell physical model parameters (derived from STK Shakers.cpp at 44.1 kHz).
+SLEIGH_PHISEM_REF_SAMPLE_RATE: Final[float] = 44100.0
+SLEIGH_PHISEM_COLLISION_SCALE: Final[float] = 1024.0
+SLEIGH_PHISEM_FREQUENCIES_HZ: Final[tuple[float, ...]] = (
+    2500.0,
+    5300.0,
+    6500.0,
+    8300.0,
+    9800.0,
 )
-SLEIGH_DETUNE_CENTS_SIGMA: Final[float] = 85.0
-SLEIGH_CLICK_MIX: Final[float] = 0.22
-SLEIGH_SHIMMER_MIX: Final[float] = 0.28
+SLEIGH_PHISEM_GAINS: Final[tuple[float, ...]] = (0.75, 1.0, 1.0, 0.55, 0.35)
+SLEIGH_PHISEM_RADIUS_44K: Final[float] = 0.992
+SLEIGH_PHISEM_SOUND_DECAY_44K: Final[float] = 0.97
+SLEIGH_PHISEM_VARY_FACTOR: Final[float] = 0.035
+SLEIGH_PHISEM_NUM_BELLS_MIN: Final[float] = 20.0
+SLEIGH_PHISEM_NUM_BELLS_MAX: Final[float] = 36.0
 
 # FM bell and classic percussion presets.
 DEFAULT_FM_FREQ_HZ: Final[float] = 523.25
