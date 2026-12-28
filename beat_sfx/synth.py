@@ -53,6 +53,7 @@ from .const import (
     SLEIGH_MODAL_RATIOS,
     SLEIGH_MODAL_WEIGHTS,
     SLEIGH_REFERENCE_BPM,
+    SLEIGH_SHIMMER_MIX,
     WOODBLOCK_DECAY_MS,
     WOODBLOCK_DEFAULT_FREQ_HZ,
 )
@@ -216,7 +217,7 @@ def render_sleigh_bells(
         start_idx = round(norm_pos * (shake_samples - 1))
         grain_len = min(
             total_samples - start_idx,
-            max(32, _ms_to_samples(float(gen.uniform(95.0, 170.0)), sample_rate)),
+            max(32, _ms_to_samples(float(gen.uniform(40.0, 90.0)), sample_rate)),
         )
         # Impacts closer to the beat anchor carry more kinetic energy.
         dist_from_peak = abs(start_idx - pre_samples) / max(1.0, shake_samples)
@@ -233,8 +234,10 @@ def render_sleigh_bells(
     env_decay_sec = max(0.035, (tail_ms * 0.42) / MS_PER_SECOND)
     env[pre_samples:] = np.exp(-post_t / env_decay_sec)
 
-    # Keep the shimmer focused above ~2 kHz so bells cut cleanly without mud.
-    shaped = _highpass_diff(buffer * env.astype(np.float32), mix=0.72)
+    # Blend subtle high-frequency metallic air shimmer into the modal cluster.
+    shimmer = _bandpass_noise(total_samples, sample_rate, 5500.0, 13500.0, gen)
+    blended = (buffer + shimmer * SLEIGH_SHIMMER_MIX) * env.astype(np.float32)
+    shaped = _highpass_diff(blended, mix=0.72)
     target_peak = NORMALIZATION_CEILING * (0.42 + 0.58 * level)
     return RenderBuffer(
         samples=_normalize(shaped, target_peak),

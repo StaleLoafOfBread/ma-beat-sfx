@@ -93,24 +93,25 @@ DEFAULT_SLEIGH_TAIL_MS: Final[float] = 220.0
 SLEIGH_REFERENCE_BPM: Final[float] = 120.0
 SLEIGH_MIN_TEMPO_SCALE: Final[float] = 0.55
 SLEIGH_MAX_TEMPO_SCALE: Final[float] = 1.25
-SLEIGH_MIN_IMPACTS: Final[int] = 15
-SLEIGH_MAX_IMPACTS: Final[int] = 30
-# Base fundamental around 2.65 kHz places partials cleanly in the 2.5-10 kHz shimmer band.
-SLEIGH_BASE_FREQ_HZ: Final[float] = 2650.0
+SLEIGH_MIN_IMPACTS: Final[int] = 32
+SLEIGH_MAX_IMPACTS: Final[int] = 60
+# Base fundamental around 4.8 kHz places partials cleanly in the 4.8-14 kHz jingle shimmer band.
+SLEIGH_BASE_FREQ_HZ: Final[float] = 4800.0
 SLEIGH_MODAL_RATIOS: Final[tuple[float, ...]] = (1.0, 1.37, 1.53, 1.94, 2.14, 2.63, 2.89, 3.67)
 SLEIGH_MODAL_WEIGHTS: Final[tuple[float, ...]] = (0.45, 0.55, 0.95, 1.0, 0.9, 0.75, 0.58, 0.35)
 SLEIGH_MODAL_DECAYS_MS: Final[tuple[float, ...]] = (
-    88.0,
-    74.0,
-    92.0,
-    80.0,
-    68.0,
-    56.0,
-    46.0,
+    42.0,
     36.0,
+    32.0,
+    28.0,
+    24.0,
+    20.0,
+    16.0,
+    13.0,
 )
-SLEIGH_DETUNE_CENTS_SIGMA: Final[float] = 42.0
+SLEIGH_DETUNE_CENTS_SIGMA: Final[float] = 85.0
 SLEIGH_CLICK_MIX: Final[float] = 0.22
+SLEIGH_SHIMMER_MIX: Final[float] = 0.28
 
 # FM bell and classic percussion presets.
 DEFAULT_FM_FREQ_HZ: Final[float] = 523.25
