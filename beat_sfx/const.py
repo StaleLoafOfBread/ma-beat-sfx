@@ -213,12 +213,12 @@ DEFAULT_OSC_SUSTAIN: Final[float] = 0.0
 DEFAULT_OSC_RELEASE_MS: Final[float] = 120.0
 DEFAULT_OSC_HOLD_MS: Final[float] = 40.0
 
-# Formant-synthesized jolly deep-bass "Ho Ho Ho!" constants.
-HO_BASE_F0_HZ: Final[float] = 95.0
-HO_FORMANT_BWS_HZ: Final[tuple[float, float, float, float]] = (75.0, 100.0, 140.0, 180.0)
-HO_DEFAULT_BASS_BOOST: Final[float] = 0.65
-HO_DEFAULT_LOWPASS_HZ: Final[float] = 1200.0
-HO_SUB_OCTAVE_MIX: Final[float] = 0.18
+# Formant-synthesized jolly smiling baritone "Ho Ho Ho!" constants.
+HO_BASE_F0_HZ: Final[float] = 115.0
+HO_FORMANT_BWS_HZ: Final[tuple[float, float, float, float]] = (70.0, 95.0, 130.0, 165.0)
+HO_DEFAULT_BASS_BOOST: Final[float] = 0.40
+HO_DEFAULT_LOWPASS_HZ: Final[float] = 2100.0
+HO_SUB_OCTAVE_MIX: Final[float] = 0.12
 HO_POOL_SIZE: Final[int] = 4
 
 # WAV decoding and resampling limits.

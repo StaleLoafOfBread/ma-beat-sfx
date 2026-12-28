@@ -762,10 +762,10 @@ def _render_ho_syllable(
     t = np.arange(total_n, dtype=np.float64) / float(sample_rate)
     frac = np.linspace(0.0, 1.0, total_n, dtype=np.float64)
 
-    # Three-point pitch arc: quick upward scoop on onset, peak around 12%, then warm downward glide.
+    # Three-point cheerful pitch arc: upbeat scoop, high smiling peak at 35%, buoyant bounce.
     f_onset, f_peak, f_end = pitch_knots_hz
-    pitch_curve = np.interp(frac, (0.0, 0.12, 1.0), (f_onset, f_peak, f_end))
-    vibrato = 1.0 + 0.011 * np.sin(_TWO_PI * 5.6 * t)
+    pitch_curve = np.interp(frac, (0.0, 0.35, 1.0), (f_onset, f_peak, f_end))
+    vibrato = 1.0 + 0.014 * np.sin(_TWO_PI * 6.4 * t)
     jitter = 1.0 + rng.normal(0.0, 0.002, size=total_n)
     phase = np.cumsum((pitch_curve * vibrato * jitter) / float(sample_rate)) % 1.0
 
@@ -781,11 +781,11 @@ def _render_ho_syllable(
     saw = 2.0 * phase - 1.0
     source = 0.62 * glottal * 3.0 + 0.38 * saw
 
-    # Smooth rounded vowel envelope with gentle belly-laugh tremolo on longer holds.
-    sin_env = np.sin(math.pi * frac) ** 0.72
+    # Smooth rounded vowel envelope with lively chuckling tremolo on longer holds.
+    sin_env = np.sin(math.pi * frac) ** 0.65
     voice_env = sin_env.copy()
     if tremolo_depth > 0.0:
-        voice_env *= 1.0 + tremolo_depth * np.sin(_TWO_PI * 5.8 * t)
+        voice_env *= 1.0 + tremolo_depth * np.sin(_TWO_PI * 6.6 * t)
     tail_fade = min(total_n // 3, max(24, _ms_to_samples(45.0, sample_rate)))
     voice_env[-tail_fade:] *= 0.5 * (1.0 + np.cos(np.linspace(0.0, math.pi, tail_fade)))
 
@@ -826,8 +826,8 @@ def _render_ho_syllable(
     f4_peak = float(np.max(np.abs(f4_ring))) + 1e-9
     shaped = (
         (vocal / peak) * voice_env
-        + 0.08 * (f3_ring / f3_peak) * voice_env
-        + 0.04 * (f4_ring / f4_peak) * voice_env
+        + 0.14 * (f3_ring / f3_peak) * voice_env
+        + 0.06 * (f4_ring / f4_peak) * voice_env
     )
 
     # Warm two-stage low-pass hides upper synthesis artifacts.
@@ -871,39 +871,40 @@ def render_ho_ho_ho(
     formant_shift = float(gen.uniform(0.96, 1.04))
 
     # (offset_ms, dur_ms, pitch_knots, f_start, f_end, breath_ms, tremolo, gain)
+    # Rising, bouncy smiling arcs with snappy chuckling cadence (avoids sad downward droop).
     syllables = [
         (
             0.0,
-            380.0,
-            (base_f0 * 1.05, base_f0 * 1.12, base_f0 * 0.88),
-            (520.0, 920.0, 2450.0, 2950.0),
-            (470.0, 840.0, 2380.0, 2880.0),
-            55.0,
-            0.03,
-            0.85,
+            280.0,
+            (base_f0 * 1.00, base_f0 * 1.18, base_f0 * 1.06),
+            (580.0, 1020.0, 2520.0, 3050.0),
+            (540.0, 960.0, 2480.0, 3000.0),
+            45.0,
+            0.05,
+            0.86,
         ),
         (
-            500.0,
-            380.0,
-            (base_f0 * 0.96, base_f0 * 1.02, base_f0 * 0.80),
-            (490.0, 880.0, 2400.0, 2900.0),
-            (440.0, 790.0, 2320.0, 2820.0),
-            55.0,
-            0.04,
+            340.0,
+            280.0,
+            (base_f0 * 1.06, base_f0 * 1.25, base_f0 * 1.12),
+            (610.0, 1080.0, 2580.0, 3100.0),
+            (560.0, 1000.0, 2520.0, 3040.0),
+            45.0,
+            0.06,
             1.00,
         ),
         (
-            1020.0,
-            580.0,
-            (base_f0 * 0.84, base_f0 * 0.90, base_f0 * 0.64),
-            (460.0, 840.0, 2340.0, 2760.0),
-            (390.0, 700.0, 2240.0, 2650.0),
-            65.0,
-            0.10,
-            0.92,
+            680.0,
+            460.0,
+            (base_f0 * 1.02, base_f0 * 1.28, base_f0 * 0.96),
+            (620.0, 1100.0, 2600.0, 3120.0),
+            (520.0, 900.0, 2460.0, 2940.0),
+            55.0,
+            0.16,
+            0.94,
         ),
     ]
-    total_ms = 1720.0
+    total_ms = 1240.0
     total_n = max(1, _ms_to_samples(total_ms, sample_rate))
     out = np.zeros(total_n, dtype=np.float64)
     for offset_ms, dur_ms, p_knots, f_start, f_end, breath_ms, trem, gain in syllables:
