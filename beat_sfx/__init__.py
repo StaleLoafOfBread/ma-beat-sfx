@@ -317,10 +317,11 @@ class BeatSfxProvider(MusicProvider):
 
     def _build_sound_effect(self, pack: PackDefinition) -> SoundEffect:
         """Create a :class:`SoundEffect` item representing a sound pack."""
+        display_name = pack.name if pack.name.startswith("BeatSFX: ") else f"BeatSFX: {pack.name}"
         item = SoundEffect(
             item_id=pack.pack_id,
             provider=self.instance_id,
-            name=pack.name,
+            name=display_name,
             translation_key=None if pack.is_custom else pack.pack_id,
             provider_mappings={
                 ProviderMapping(

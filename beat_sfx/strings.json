@@ -56,7 +56,7 @@
   "media": {
     "sound_effect": {
       "sleigh_bells": {
-        "name": "Sleigh Bells",
+        "name": "BeatSFX: Sleigh Bells",
         "description": "Warm, resonant sleigh bells on eighth notes with accented beats 1 and 3."
       }
     }
