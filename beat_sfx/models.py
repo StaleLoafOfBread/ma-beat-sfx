@@ -75,6 +75,19 @@ class PackDefinition:
 
 
 @dataclass(frozen=True)
+class TrackDynamics:
+    """Time-aligned analysis curves used for dynamics, ducking, density, and tone matching."""
+
+    duration_sec: float | None = None
+    loudness_lufs: float | None = None
+    rms_energy: tuple[float, ...] = ()
+    vocal_activity: tuple[float, ...] = ()
+    band_rms_low: tuple[float, ...] = ()
+    band_rms_high: tuple[float, ...] = ()
+    spectral_centroid: tuple[float, ...] = ()
+
+
+@dataclass(frozen=True)
 class TrackTiming:
     """Timing and tonal snapshot for the currently playing track."""
 
@@ -87,3 +100,4 @@ class TrackTiming:
     elapsed_sec: float = 0.0
     is_playing: bool = False
     playback_speed: float = 1.0
+    dynamics: TrackDynamics | None = None

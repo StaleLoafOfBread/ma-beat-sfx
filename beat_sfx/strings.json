@@ -16,6 +16,26 @@
       "label": "Enable key-matched layers",
       "description": "Tune harmonic synth layers to the track's detected musical key when available."
     },
+    "enable_dynamic_volume": {
+      "label": "Enable dynamic volume & silence gate",
+      "description": "Match overlay level to track loudness (LUFS) and real-time energy (RMS), fading out during quiet intros, breakdowns, and fade-outs."
+    },
+    "enable_vocal_ducking": {
+      "label": "Enable vocal ducking",
+      "description": "Gently lower overlay volume when vocals are active so effects stay out of the singer's way."
+    },
+    "enable_adaptive_density": {
+      "label": "Enable energy-adaptive groove density",
+      "description": "Thin weak off-beat hits during quiet verses and bring in the full groove during energetic choruses."
+    },
+    "enable_tone_match": {
+      "label": "Enable spectral tone & masking match",
+      "description": "Warm bright effects on dark tracks using spectral centroid and trim high-end overlap during cymbal-heavy sections."
+    },
+    "enable_humanization": {
+      "label": "Enable anti-machine-gun humanization",
+      "description": "Add subtle per-hit pitch, velocity, stereo drift, and 4-bar phrase downbeat emphasis (keeping key-synced layers in tune)."
+    },
     "untracked_behavior": {
       "label": "Unanalyzed track behavior",
       "description": "What to play when a track has no BPM or beat analysis data.",

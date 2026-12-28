@@ -14,16 +14,26 @@ from .const import (
     DEFAULT_BEATS_PER_BAR,
     DEFAULT_BPM,
     DEFAULT_DRUM_POOL_SIZE,
+    DEFAULT_ENABLE_ADAPTIVE_DENSITY,
+    DEFAULT_ENABLE_DYNAMIC_VOLUME,
+    DEFAULT_ENABLE_HUMANIZATION,
+    DEFAULT_ENABLE_TONE_MATCH,
+    DEFAULT_ENABLE_VOCAL_DUCKING,
     DEFAULT_SAMPLE_RATE,
     DEFAULT_SLEIGH_POOL_SIZE,
     DOWNBEAT_TOLERANCE_SEC,
     DRIFT_RESYNC_THRESHOLD_SEC,
+    DYNAMICS_SMOOTH_ATTACK_MS,
+    DYNAMICS_SMOOTH_RELEASE_MS,
     ENGINE_DRUM_808,
     ENGINE_FM_BELL,
     ENGINE_NOISE_BED,
     ENGINE_OSC_ADSR,
     ENGINE_SLEIGH_BELLS,
     FADE_RAMP_MS,
+    HUMANIZE_PAN_DRIFT,
+    HUMANIZE_PITCH_PCT,
+    HUMANIZE_VELOCITY_PCT,
     LAYER_TYPE_SAMPLE,
     MAX_ACTIVE_VOICES,
     MAX_BPM_FOLD_ITERATIONS,
@@ -31,10 +41,18 @@ from .const import (
     MAX_VOICES_PER_LAYER,
     MIN_VALID_BPM,
     MS_PER_SECOND,
+    PHRASE_BARS,
+    PHRASE_DOWNBEAT_BOOST,
     SECONDS_PER_MINUTE,
     UNTRACKED_DEFAULT_BPM,
     UNTRACKED_SILENT,
     VOICE_STEAL_FADE_MS,
+)
+from .dynamics import (
+    DynamicsConfig,
+    OnePoleToneFilter,
+    compute_density_scale,
+    evaluate_dynamics,
 )
 from .music_theory import degree_to_hz
 from .packs import load_wav_sample
@@ -65,6 +83,11 @@ class SchedulerConfig:
     enable_key_sync: bool = True
     untracked_behavior: str = UNTRACKED_SILENT
     default_bpm: float = float(DEFAULT_BPM)
+    enable_dynamic_volume: bool = DEFAULT_ENABLE_DYNAMIC_VOLUME
+    enable_vocal_ducking: bool = DEFAULT_ENABLE_VOCAL_DUCKING
+    enable_adaptive_density: bool = DEFAULT_ENABLE_ADAPTIVE_DENSITY
+    enable_tone_match: bool = DEFAULT_ENABLE_TONE_MATCH
+    enable_humanization: bool = DEFAULT_ENABLE_HUMANIZATION
 
 
 @dataclass(frozen=True)
@@ -73,6 +96,7 @@ class GridEvent:
 
     time_sec: float
     step_in_bar: int
+    bar_index: int = 0
 
 
 @dataclass(frozen=True)
@@ -107,6 +131,8 @@ class _ActiveVoice:
     layer_idx: int = 0
     fade_out_remaining: int = 0
     fade_out_total: int = 0
+    playback_rate: float = 1.0
+    cursor_pos: float = 0.0
 
 
 def fold_bpm(raw_bpm: float | None, bounds: BpmBounds) -> float | None:
@@ -185,7 +211,7 @@ class BeatGrid:
         self._beat_sec = SECONDS_PER_MINUTE / effective_bpm
         self._beats = beats
         self._beats_per_bar = max(1, beats_per_bar)
-        self._beat_in_bar = self._compute_beat_indices(beats, downbeats)
+        self._beat_in_bar, self._bar_indices = self._compute_beat_indices(beats, downbeats)
 
     @classmethod
     def from_timing(
@@ -236,19 +262,27 @@ class BeatGrid:
 
     def _compute_beat_indices(
         self, beats: tuple[float, ...], downbeats: tuple[float, ...]
-    ) -> tuple[int, ...]:
-        """Assign each analyzed beat a zero-based index within its bar."""
+    ) -> tuple[tuple[int, ...], tuple[int, ...]]:
+        """Assign each analyzed beat a zero-based index within its bar and a bar counter."""
         if not beats:
-            return ()
+            return (), ()
         indices: list[int] = []
+        bar_indices: list[int] = []
         beat_in_bar = 0
+        bar_index = 0
         for pos, beat_sec in enumerate(beats):
             if _is_near_downbeat(beat_sec, downbeats):
                 beat_in_bar = 0
+                if pos > 0:
+                    bar_index += 1
             elif pos > 0:
                 beat_in_bar += 1
+                if not downbeats and beat_in_bar >= self._beats_per_bar:
+                    beat_in_bar = 0
+                    bar_index += 1
             indices.append(beat_in_bar)
-        return tuple(indices)
+            bar_indices.append(bar_index)
+        return tuple(indices), tuple(bar_indices)
 
     def events_in_window(
         self, start_sec: float, end_sec: float, subdivision: int
@@ -278,7 +312,13 @@ class BeatGrid:
             t = step_idx * step_sec
             if t >= end_sec:
                 break
-            events.append(GridEvent(time_sec=t, step_in_bar=step_idx))
+            events.append(
+                GridEvent(
+                    time_sec=t,
+                    step_in_bar=step_idx,
+                    bar_index=step_idx // (self._beats_per_bar * subdivision),
+                )
+            )
             step_idx += 1
         return events
 
@@ -298,7 +338,7 @@ class BeatGrid:
                 t1 = t0 + beat_step_sec
                 base_bar_beat = (self._beat_in_bar[0] + rel_beat) % self._beats_per_bar
                 self._append_interval(
-                    events, (t0, t1), base_bar_beat, subdivision, start_sec, end_sec
+                    events, (t0, t1), (base_bar_beat, 0), subdivision, start_sec, end_sec
                 )
 
         # Analyzed beat intervals, resetting step index at every downbeat.
@@ -310,7 +350,12 @@ class BeatGrid:
             if t0 >= end_sec:
                 break
             self._append_interval(
-                events, (t0, t1), self._beat_in_bar[i], subdivision, start_sec, end_sec
+                events,
+                (t0, t1),
+                (self._beat_in_bar[i], self._bar_indices[i]),
+                subdivision,
+                start_sec,
+                end_sec,
             )
 
         # Extrapolate beyond beats[-1] using effective_bpm.
@@ -323,8 +368,14 @@ class BeatGrid:
                     break
                 t1 = t0 + beat_step_sec
                 base_bar_beat = self._beat_in_bar[last_beat_idx] + rel_beat
+                bar_idx = self._bar_indices[last_beat_idx] + (base_bar_beat // self._beats_per_bar)
                 self._append_interval(
-                    events, (t0, t1), base_bar_beat, subdivision, start_sec, end_sec
+                    events,
+                    (t0, t1),
+                    (base_bar_beat, bar_idx),
+                    subdivision,
+                    start_sec,
+                    end_sec,
                 )
                 rel_beat += 1
 
@@ -334,20 +385,27 @@ class BeatGrid:
         self,
         events: list[GridEvent],
         interval: tuple[float, float],
-        beat_in_bar: int,
+        bar_pos: tuple[int, int],
         subdivision: int,
         start_sec: float,
         end_sec: float,
     ) -> None:
         """Append subdivision events falling inside ``[start_sec, end_sec)`` for one beat."""
         t0, t1 = interval
+        beat_in_bar, bar_index = bar_pos
         span = t1 - t0
         if span <= 0.0:
             return
         for sub in range(subdivision):
             t = t0 + (span * sub) / subdivision
             if start_sec <= t < end_sec:
-                events.append(GridEvent(time_sec=t, step_in_bar=beat_in_bar * subdivision + sub))
+                events.append(
+                    GridEvent(
+                        time_sec=t,
+                        step_in_bar=beat_in_bar * subdivision + sub,
+                        bar_index=bar_index,
+                    )
+                )
 
 
 def _estimate_bpm_from_beats(beats: tuple[float, ...]) -> float | None:
@@ -544,6 +602,8 @@ class PackScheduler:
         self._internal_pos_sec: float | None = None
         self._track_key: str | None = None
         self._was_active = False
+        self._smoothed_dyn_gain = 1.0
+        self._tone_filter = OnePoleToneFilter()
 
     @property
     def bank_key(self) -> VoiceBankKey | None:
@@ -619,14 +679,29 @@ class PackScheduler:
             self._internal_pos_sec = reported_pos
             self._track_key = timing.track_key
             self._reset_layer_cursors()
+            self._tone_filter.reset()
 
         assert self._internal_pos_sec is not None
         window_start = self._internal_pos_sec
         window_end = window_start + chunk_sec
 
-        self._schedule_chunk_events(window_start, window_end, grid)
+        dyn_cfg = DynamicsConfig(
+            enable_dynamic_volume=self._config.enable_dynamic_volume,
+            enable_vocal_ducking=self._config.enable_vocal_ducking,
+            enable_adaptive_density=self._config.enable_adaptive_density,
+            enable_tone_match=self._config.enable_tone_match,
+            enable_humanization=self._config.enable_humanization,
+        )
+        dyn = evaluate_dynamics(timing.dynamics, window_start, dyn_cfg)
+        if hard_resync or not self._was_active:
+            self._smoothed_dyn_gain = dyn.gain
+        gain_ramp = self._smooth_dynamic_gain(dyn.gain, num_frames, chunk_sec)
+
+        self._schedule_chunk_events(window_start, window_end, grid, dyn)
         mix = self._mix_active_voices(num_frames)
         self._mix_noise_beds(mix)
+        self._tone_filter.apply(mix, dyn.tone_alpha)
+        mix *= gain_ramp[:, np.newaxis]
 
         if not self._was_active or hard_resync:
             self._apply_fade_in(mix)
@@ -635,6 +710,22 @@ class PackScheduler:
 
         combined = (mix + fade_out_prev) * self._config.master_gain
         return np.asarray(np.tanh(combined), dtype=np.float32)
+
+    def _smooth_dynamic_gain(
+        self, target_gain: float, num_frames: int, chunk_sec: float
+    ) -> NDArray[np.float32]:
+        """Smoothly ramp dynamic gain across a chunk with asymmetric attack/release."""
+        start_gain = self._smoothed_dyn_gain
+        tau_ms = (
+            DYNAMICS_SMOOTH_ATTACK_MS
+            if target_gain >= start_gain
+            else DYNAMICS_SMOOTH_RELEASE_MS
+        )
+        tau_sec = max(1e-3, tau_ms / MS_PER_SECOND)
+        alpha = 1.0 - math.exp(-chunk_sec / tau_sec)
+        end_gain = start_gain + (target_gain - start_gain) * alpha
+        self._smoothed_dyn_gain = end_gain
+        return np.linspace(start_gain, end_gain, num_frames, dtype=np.float32)
 
     def render_chunk_pcm16(self, num_frames: int, timing: TrackTimingModel) -> bytes:
         """
@@ -665,6 +756,8 @@ class PackScheduler:
         self._was_active = False
         self._internal_pos_sec = None
         self._reset_layer_cursors()
+        self._tone_filter.reset()
+        self._smoothed_dyn_gain = 1.0
         return np.asarray(np.tanh(faded), dtype=np.float32)
 
     def _drain_with_fade(self, num_frames: int) -> NDArray[np.float32]:
@@ -692,10 +785,14 @@ class PackScheduler:
         mix[:fade_len] *= ramp[:, np.newaxis]
 
     def _schedule_chunk_events(
-        self, window_start: float, window_end: float, grid: BeatGrid
+        self, window_start: float, window_end: float, grid: BeatGrid, dyn: object | None = None
     ) -> None:
         """Queue all layer hits whose rendered buffers overlap ``[window_start, window_end)``."""
         assert self._voice_bank is not None
+        is_gated = bool(getattr(dyn, "is_gated", False))
+        if is_gated:
+            return
+        density_level = float(getattr(dyn, "density_level", 1.0))
         sample_rate = self._config.sample_rate
         humanize_sec = self._pack.humanize_ms / MS_PER_SECOND
 
@@ -718,11 +815,43 @@ class PackScheduler:
                 self._last_triggered_sec[layer_idx] = event.time_sec
 
                 step_idx = event.step_in_bar % pattern_len
-                accent = layer.pattern[step_idx]
-                if accent <= 0.0:
+                base_accent = layer.pattern[step_idx]
+                if base_accent <= 0.0:
                     continue
 
-                buf = self._pick_hit_buffer(layer_idx, layer, layer_bank, step_idx, accent)
+                accent = base_accent
+                if self._config.enable_adaptive_density:
+                    is_on_beat = event.step_in_bar % layer.subdivision == 0
+                    accent *= compute_density_scale(
+                        density_level, base_accent, is_on_beat=is_on_beat
+                    )
+                    if accent <= 0.05:
+                        continue
+
+                playback_rate = 1.0
+                pan_override = layer.pan
+                if self._config.enable_humanization:
+                    # 4-bar phrase downbeat emphasis lifts transitions naturally.
+                    if event.step_in_bar == 0 and event.bar_index % PHRASE_BARS == 0:
+                        accent *= PHRASE_DOWNBEAT_BOOST
+                    accent *= 1.0 + float(
+                        self._rng.uniform(-HUMANIZE_VELOCITY_PCT, HUMANIZE_VELOCITY_PCT)
+                    )
+                    pan_override = max(
+                        -1.0,
+                        min(
+                            1.0,
+                            layer.pan
+                            + float(self._rng.uniform(-HUMANIZE_PAN_DRIFT, HUMANIZE_PAN_DRIFT)),
+                        ),
+                    )
+                    # Keep key-synced melodic layers strictly in tune.
+                    if not layer.key_sync:
+                        playback_rate = 1.0 + float(
+                            self._rng.uniform(-HUMANIZE_PITCH_PCT, HUMANIZE_PITCH_PCT)
+                        )
+
+                buf = self._pick_hit_buffer(layer_idx, layer, layer_bank, step_idx, base_accent)
                 if buf is None:
                     continue
 
@@ -732,8 +861,17 @@ class PackScheduler:
                     else 0.0
                 )
                 hit_sample = round((event.time_sec + jitter_sec - window_start) * sample_rate)
-                start_offset = hit_sample - buf.anchor_offset_samples
-                self._enqueue_voice(layer_idx, buf.samples, start_offset, layer, accent)
+                effective_anchor = round(buf.anchor_offset_samples / playback_rate)
+                start_offset = hit_sample - effective_anchor
+                self._enqueue_voice(
+                    layer_idx,
+                    buf.samples,
+                    start_offset,
+                    layer,
+                    accent,
+                    pan_override=pan_override,
+                    playback_rate=playback_rate,
+                )
 
     def _pick_hit_buffer(
         self,
@@ -758,24 +896,31 @@ class PackScheduler:
         _ = layer
         return pool[cursor % len(pool)]
 
-    def _enqueue_voice(
+    def _enqueue_voice(  # noqa: PLR0913
         self,
         layer_idx: int,
         samples: NDArray[np.float32],
         start_offset: int,
         layer: LayerDef,
         accent: float,
+        *,
+        pan_override: float | None = None,
+        playback_rate: float = 1.0,
     ) -> None:
         """Add a new active voice and smoothly fade the oldest when over per-layer polyphony."""
+        rate = max(0.5, min(2.0, playback_rate))
         cursor = 0
+        cursor_pos = 0.0
         delay_samples = start_offset
         if start_offset < 0:
-            cursor = -start_offset
+            skip = -start_offset
             delay_samples = 0
+            cursor_pos = skip * rate
+            cursor = int(cursor_pos)
             if cursor >= samples.shape[0]:
                 return
 
-        pan_l, pan_r = _pan_gains(layer.pan)
+        pan_l, pan_r = _pan_gains(layer.pan if pan_override is None else pan_override)
         # Pitched layers bake accent into their rendered buffers; pooled layers scale dynamically.
         scale = (
             layer.gain
@@ -802,6 +947,8 @@ class PackScheduler:
                 gain_l=scale * pan_l,
                 gain_r=scale * pan_r,
                 layer_idx=layer_idx,
+                playback_rate=rate,
+                cursor_pos=cursor_pos,
             )
         )
         if len(self._active_voices) > MAX_ACTIVE_VOICES:
@@ -820,17 +967,49 @@ class PackScheduler:
 
             dst_start = voice.delay_samples
             voice.delay_samples = 0
-            available = min(num_frames - dst_start, voice.samples.shape[0] - voice.cursor)
-            if available <= 0:
-                continue
+            total_src = voice.samples.shape[0]
+            if abs(voice.playback_rate - 1.0) <= 1e-6:
+                available = min(num_frames - dst_start, total_src - voice.cursor)
+                if available <= 0:
+                    continue
+                chunk = voice.samples[voice.cursor : voice.cursor + available]
+                next_cursor = voice.cursor + available
+                next_cursor_pos = float(next_cursor)
+            else:
+                max_src_idx = total_src - 1
+                if voice.cursor_pos >= max_src_idx:
+                    continue
+                max_out = int((max_src_idx - voice.cursor_pos) / voice.playback_rate)
+                available = min(num_frames - dst_start, max(1, max_out))
+                positions = voice.cursor_pos + np.arange(available, dtype=np.float64) * voice.playback_rate
+                idx0 = np.clip(positions.astype(np.int64), 0, max_src_idx)
+                idx1 = np.clip(idx0 + 1, 0, max_src_idx)
+                frac = (positions - idx0).astype(np.float32)
+                if voice.samples.ndim == 1:
+                    chunk = voice.samples[idx0] * (1.0 - frac) + voice.samples[idx1] * frac
+                else:
+                    chunk = (
+                        voice.samples[idx0] * (1.0 - frac[:, np.newaxis])
+                        + voice.samples[idx1] * frac[:, np.newaxis]
+                    )
+                next_cursor_pos = voice.cursor_pos + available * voice.playback_rate
+                next_cursor = int(next_cursor_pos)
 
-            chunk = voice.samples[voice.cursor : voice.cursor + available]
             if voice.fade_out_total > 0:
                 fade_len = min(available, voice.fade_out_remaining)
                 if fade_len <= 0:
                     continue
-                available = fade_len
-                chunk = chunk[:available]
+                if fade_len < available:
+                    ratio = fade_len / available
+                    available = fade_len
+                    chunk = chunk[:available]
+                    next_cursor_pos = voice.cursor_pos + available * voice.playback_rate
+                    next_cursor = (
+                        voice.cursor + available
+                        if abs(voice.playback_rate - 1.0) <= 1e-6
+                        else int(next_cursor_pos)
+                    )
+                    _ = ratio
                 start_gain = voice.fade_out_remaining / voice.fade_out_total
                 end_gain = max(0, voice.fade_out_remaining - available) / voice.fade_out_total
                 ramp = np.linspace(start_gain, end_gain, available, dtype=np.float32)
@@ -846,10 +1025,11 @@ class PackScheduler:
                 mix[dst_start : dst_start + available, 0] += left * voice.gain_l
                 mix[dst_start : dst_start + available, 1] += right * voice.gain_r
 
-            voice.cursor += available
+            voice.cursor = next_cursor
+            voice.cursor_pos = next_cursor_pos
             if voice.fade_out_total > 0 and voice.fade_out_remaining <= 0:
                 continue
-            if voice.cursor < voice.samples.shape[0]:
+            if voice.cursor < total_src - (0 if abs(voice.playback_rate - 1.0) <= 1e-6 else 1):
                 remaining.append(voice)
 
         self._active_voices = remaining

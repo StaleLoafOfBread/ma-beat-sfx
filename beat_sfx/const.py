@@ -21,6 +21,11 @@ CONF_ENABLE_KEY_SYNC: Final[str] = "enable_key_sync"
 CONF_UNTRACKED_BEHAVIOR: Final[str] = "untracked_behavior"
 CONF_DEFAULT_BPM: Final[str] = "default_bpm"
 CONF_CUSTOM_PACKS_DIR: Final[str] = "custom_packs_dir"
+CONF_ENABLE_DYNAMIC_VOLUME: Final[str] = "enable_dynamic_volume"
+CONF_ENABLE_VOCAL_DUCKING: Final[str] = "enable_vocal_ducking"
+CONF_ENABLE_ADAPTIVE_DENSITY: Final[str] = "enable_adaptive_density"
+CONF_ENABLE_TONE_MATCH: Final[str] = "enable_tone_match"
+CONF_ENABLE_HUMANIZATION: Final[str] = "enable_humanization"
 
 UNTRACKED_SILENT: Final[str] = "silent"
 UNTRACKED_DEFAULT_BPM: Final[str] = "default_bpm"
@@ -37,6 +42,41 @@ DEFAULT_UNTRACKED_BEHAVIOR: Final[str] = UNTRACKED_SILENT
 DEFAULT_BPM: Final[int] = 120
 DEFAULT_BPM_RANGE: Final[tuple[int, int]] = (40, 240)
 DEFAULT_CUSTOM_PACKS_DIR: Final[str] = ""
+DEFAULT_ENABLE_DYNAMIC_VOLUME: Final[bool] = True
+DEFAULT_ENABLE_VOCAL_DUCKING: Final[bool] = True
+DEFAULT_ENABLE_ADAPTIVE_DENSITY: Final[bool] = True
+DEFAULT_ENABLE_TONE_MATCH: Final[bool] = True
+DEFAULT_ENABLE_HUMANIZATION: Final[bool] = True
+
+# Musical-intelligence dynamics, ducking, density, tone, and humanization constants.
+LUFS_REFERENCE: Final[float] = -14.0
+LUFS_COMPENSATION_SLOPE: Final[float] = 0.45
+LUFS_MIN_GAIN: Final[float] = 0.45
+LUFS_MAX_GAIN: Final[float] = 1.35
+DYNAMICS_MIN_GAIN: Final[float] = 0.28
+DYNAMICS_MAX_GAIN: Final[float] = 1.15
+DYNAMICS_RMS_GAMMA: Final[float] = 0.75
+DYNAMICS_SMOOTH_ATTACK_MS: Final[float] = 80.0
+DYNAMICS_SMOOTH_RELEASE_MS: Final[float] = 280.0
+SILENCE_GATE_LOW_RMS: Final[float] = 0.06
+SILENCE_GATE_HIGH_RMS: Final[float] = 0.15
+BREAKDOWN_LOW_BAND_THRESHOLD: Final[float] = 0.08
+BREAKDOWN_RMS_CEILING: Final[float] = 0.25
+BREAKDOWN_MIN_GAIN: Final[float] = 0.50
+VOCAL_DUCK_MAX_REDUCTION: Final[float] = 0.42
+DENSITY_SPARSE_THRESHOLD: Final[float] = 0.38
+DENSITY_FULL_THRESHOLD: Final[float] = 0.65
+DENSITY_OFFBEAT_ACCENT_CUTOFF: Final[float] = 0.65
+CENTROID_DARK_HZ: Final[float] = 1000.0
+CENTROID_BRIGHT_HZ: Final[float] = 4500.0
+TONE_MIN_ALPHA: Final[float] = 0.38
+HIGH_BAND_MASK_START: Final[float] = 0.60
+HIGH_BAND_MASK_MAX_REDUCTION: Final[float] = 0.25
+HUMANIZE_PITCH_PCT: Final[float] = 0.022
+HUMANIZE_VELOCITY_PCT: Final[float] = 0.08
+HUMANIZE_PAN_DRIFT: Final[float] = 0.14
+PHRASE_BARS: Final[int] = 4
+PHRASE_DOWNBEAT_BOOST: Final[float] = 1.12
 
 # Pack schema validation constants.
 PACK_SCHEMA_VERSION: Final[int] = 1

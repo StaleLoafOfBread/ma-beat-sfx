@@ -39,7 +39,12 @@ from .const import (
     ANALYSIS_RETRY_INTERVAL_SEC,
     CONF_CUSTOM_PACKS_DIR,
     CONF_DEFAULT_BPM,
+    CONF_ENABLE_ADAPTIVE_DENSITY,
+    CONF_ENABLE_DYNAMIC_VOLUME,
+    CONF_ENABLE_HUMANIZATION,
     CONF_ENABLE_KEY_SYNC,
+    CONF_ENABLE_TONE_MATCH,
+    CONF_ENABLE_VOCAL_DUCKING,
     CONF_MASTER_GAIN_PCT,
     CONF_PHASE_OFFSET_MS,
     CONF_UNTRACKED_BEHAVIOR,
@@ -48,7 +53,12 @@ from .const import (
     DEFAULT_BPM_RANGE,
     DEFAULT_CHANNELS,
     DEFAULT_CUSTOM_PACKS_DIR,
+    DEFAULT_ENABLE_ADAPTIVE_DENSITY,
+    DEFAULT_ENABLE_DYNAMIC_VOLUME,
+    DEFAULT_ENABLE_HUMANIZATION,
     DEFAULT_ENABLE_KEY_SYNC,
+    DEFAULT_ENABLE_TONE_MATCH,
+    DEFAULT_ENABLE_VOCAL_DUCKING,
     DEFAULT_MASTER_GAIN_PCT,
     DEFAULT_PHASE_OFFSET_MS,
     DEFAULT_SAMPLE_RATE,
@@ -59,7 +69,7 @@ from .const import (
     UNTRACKED_DEFAULT_BPM,
     UNTRACKED_SILENT,
 )
-from .models import PackDefinition, TrackTiming
+from .models import PackDefinition, TrackDynamics, TrackTiming
 from .music_theory import parse_musical_key
 from .packs import load_packs
 from .scheduler import SchedulerConfig
@@ -136,6 +146,36 @@ class BeatSfxProvider(MusicProvider):
                 key=CONF_ENABLE_KEY_SYNC,
                 type=ConfigEntryType.BOOLEAN,
                 default_value=DEFAULT_ENABLE_KEY_SYNC,
+                immediate_apply=True,
+            ),
+            ConfigEntry(
+                key=CONF_ENABLE_DYNAMIC_VOLUME,
+                type=ConfigEntryType.BOOLEAN,
+                default_value=DEFAULT_ENABLE_DYNAMIC_VOLUME,
+                immediate_apply=True,
+            ),
+            ConfigEntry(
+                key=CONF_ENABLE_VOCAL_DUCKING,
+                type=ConfigEntryType.BOOLEAN,
+                default_value=DEFAULT_ENABLE_VOCAL_DUCKING,
+                immediate_apply=True,
+            ),
+            ConfigEntry(
+                key=CONF_ENABLE_ADAPTIVE_DENSITY,
+                type=ConfigEntryType.BOOLEAN,
+                default_value=DEFAULT_ENABLE_ADAPTIVE_DENSITY,
+                immediate_apply=True,
+            ),
+            ConfigEntry(
+                key=CONF_ENABLE_TONE_MATCH,
+                type=ConfigEntryType.BOOLEAN,
+                default_value=DEFAULT_ENABLE_TONE_MATCH,
+                immediate_apply=True,
+            ),
+            ConfigEntry(
+                key=CONF_ENABLE_HUMANIZATION,
+                type=ConfigEntryType.BOOLEAN,
+                default_value=DEFAULT_ENABLE_HUMANIZATION,
                 immediate_apply=True,
             ),
             ConfigEntry(
@@ -305,19 +345,32 @@ class BeatSfxProvider(MusicProvider):
         """Build the latest :class:`SchedulerConfig` snapshot from provider settings."""
         gain_pct = self._config_float(CONF_MASTER_GAIN_PCT, float(DEFAULT_MASTER_GAIN_PCT))
         phase_offset_ms = self._config_float(CONF_PHASE_OFFSET_MS, float(DEFAULT_PHASE_OFFSET_MS))
-        raw_key_sync = self.config.get_value(CONF_ENABLE_KEY_SYNC)
-        enable_key_sync = (
-            raw_key_sync if isinstance(raw_key_sync, bool) else DEFAULT_ENABLE_KEY_SYNC
-        )
+        def _config_bool(key: str, default: bool) -> bool:
+            raw = self.config.get_value(key)
+            return raw if isinstance(raw, bool) else default
+
         untracked = str(self.config.get_value(CONF_UNTRACKED_BEHAVIOR) or UNTRACKED_SILENT)
         default_bpm = self._config_float(CONF_DEFAULT_BPM, float(DEFAULT_BPM))
         return SchedulerConfig(
             sample_rate=DEFAULT_SAMPLE_RATE,
             master_gain=max(0.0, min(1.0, gain_pct / 100.0)),
             phase_offset_ms=phase_offset_ms,
-            enable_key_sync=enable_key_sync,
+            enable_key_sync=_config_bool(CONF_ENABLE_KEY_SYNC, DEFAULT_ENABLE_KEY_SYNC),
             untracked_behavior=untracked,
             default_bpm=default_bpm,
+            enable_dynamic_volume=_config_bool(
+                CONF_ENABLE_DYNAMIC_VOLUME, DEFAULT_ENABLE_DYNAMIC_VOLUME
+            ),
+            enable_vocal_ducking=_config_bool(
+                CONF_ENABLE_VOCAL_DUCKING, DEFAULT_ENABLE_VOCAL_DUCKING
+            ),
+            enable_adaptive_density=_config_bool(
+                CONF_ENABLE_ADAPTIVE_DENSITY, DEFAULT_ENABLE_ADAPTIVE_DENSITY
+            ),
+            enable_tone_match=_config_bool(CONF_ENABLE_TONE_MATCH, DEFAULT_ENABLE_TONE_MATCH),
+            enable_humanization=_config_bool(
+                CONF_ENABLE_HUMANIZATION, DEFAULT_ENABLE_HUMANIZATION
+            ),
         )
 
     def _on_queue_event(self, event: MassEvent) -> None:
@@ -492,6 +545,16 @@ class BeatSfxProvider(MusicProvider):
                 playback_speed=playback_speed,
             )
 
+        duration_sec = analysis.duration or getattr(item, "duration", None)
+        dynamics = TrackDynamics(
+            duration_sec=float(duration_sec) if duration_sec else None,
+            loudness_lufs=analysis.loudness_integrated,
+            rms_energy=tuple(analysis.rms_energy or ()),
+            vocal_activity=tuple(analysis.vocal_activity or ()),
+            band_rms_low=tuple(analysis.band_rms_low or ()),
+            band_rms_high=tuple(analysis.band_rms_high or ()),
+            spectral_centroid=tuple(analysis.spectral_centroid or ()),
+        )
         return TrackTiming(
             track_key=track_key,
             bpm=analysis.bpm,
@@ -502,6 +565,7 @@ class BeatSfxProvider(MusicProvider):
             elapsed_sec=elapsed_sec,
             is_playing=queue.state == PlaybackState.PLAYING,
             playback_speed=playback_speed,
+            dynamics=dynamics,
         )
 
     async def _handle_stream_request(
