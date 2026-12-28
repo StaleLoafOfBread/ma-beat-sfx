@@ -47,9 +47,6 @@ from .const import (
     DRUM_SHAKER_DURATION_MS,
     HO_BASE_F0_HZ,
     HO_FORMANT_BWS_HZ,
-    HO_FORMANT_GAINS,
-    HO_FORMANTS_END_HZ,
-    HO_FORMANTS_START_HZ,
     MAX_ACCENT,
     MIN_ACCENT,
     MS_PER_SECOND,
@@ -727,71 +724,95 @@ def _formant_filter(
 def _render_ho_syllable(
     sample_rate: int,
     duration_ms: float,
-    f0_start_hz: float,
-    f0_end_hz: float,
+    pitch_knots_hz: tuple[float, float, float],
+    formants_start_hz: tuple[float, float, float, float],
+    formants_end_hz: tuple[float, float, float, float],
     breath_ms: float,
+    tremolo_depth: float,
     formant_shift: float,
     rng: np.random.Generator,
 ) -> NDArray[np.float64]:
-    """Synthesize a single aspirated 'Ho!' syllable using glottal + formant modeling."""
+    """Synthesize a single aspirated 'Ho!' syllable using cascade formant modeling."""
     total_n = max(1, _ms_to_samples(duration_ms, sample_rate))
     breath_n = min(total_n // 2, max(1, _ms_to_samples(breath_ms, sample_rate)))
     t = np.arange(total_n, dtype=np.float64) / float(sample_rate)
+    frac = np.linspace(0.0, 1.0, total_n, dtype=np.float64)
 
-    # Descending jolly pitch contour with slight natural vibrato and micro-jitter.
-    vibrato = 1.0 + 0.012 * np.sin(_TWO_PI * 5.2 * t)
-    pitch_curve = np.linspace(f0_start_hz, f0_end_hz, total_n, dtype=np.float64) * vibrato
-    jitter = 1.0 + rng.normal(0.0, 0.0025, size=total_n)
-    phase = np.cumsum((pitch_curve * jitter) / float(sample_rate)) % 1.0
+    # Three-point pitch arc: quick upward scoop on onset, peak around 12%, then warm downward glide.
+    f_onset, f_peak, f_end = pitch_knots_hz
+    pitch_curve = np.interp(frac, (0.0, 0.12, 1.0), (f_onset, f_peak, f_end))
+    vibrato = 1.0 + 0.011 * np.sin(_TWO_PI * 5.6 * t)
+    jitter = 1.0 + rng.normal(0.0, 0.002, size=total_n)
+    phase = np.cumsum((pitch_curve * vibrato * jitter) / float(sample_rate)) % 1.0
 
-    # Warm Rosenberg-style glottal pulse train (rich low harmonics, soft roll-off).
-    open_q = 0.58
-    close_q = 0.14
+    # Rosenberg-style glottal pulse train with lip-radiation differentiation.
+    open_q = 0.52
+    close_q = 0.12
     glottal = np.zeros(total_n, dtype=np.float64)
     m1 = phase < open_q
     m2 = (phase >= open_q) & (phase < open_q + close_q)
     glottal[m1] = 0.5 * (1.0 - np.cos(math.pi * phase[m1] / open_q))
     glottal[m2] = np.cos(0.5 * math.pi * (phase[m2] - open_q) / close_q)
-    # Differentiate lightly to mimic lip radiation.
     glottal = np.diff(glottal, prepend=glottal[0])
 
-    # Voicing fades in smoothly after the /h/ aspiration burst.
+    # Voicing envelope: fast rounded rise after the /h/ breath, long belly-laugh tail.
     voice_env = np.ones(total_n, dtype=np.float64)
-    v_attack = min(total_n, max(1, _ms_to_samples(48.0, sample_rate)))
-    voice_start = max(0, breath_n - v_attack // 3)
+    v_attack = min(total_n, max(1, _ms_to_samples(52.0, sample_rate)))
+    voice_start = max(0, breath_n - v_attack // 2)
     voice_env[:voice_start] = 0.0
     ramp_end = min(total_n, voice_start + v_attack)
     if ramp_end > voice_start:
-        voice_env[voice_start:ramp_end] = np.linspace(0.0, 1.0, ramp_end - voice_start) ** 1.3
-    decay_tau = max(0.08, (duration_ms * 0.52) / MS_PER_SECOND)
-    voice_env *= np.exp(-np.maximum(0.0, t - (voice_start / float(sample_rate))) / decay_tau)
-    tail_fade = min(total_n // 3, max(16, _ms_to_samples(35.0, sample_rate)))
-    voice_env[-tail_fade:] *= np.linspace(1.0, 0.0, tail_fade)
+        voice_env[voice_start:ramp_end] = np.linspace(0.0, 1.0, ramp_end - voice_start) ** 1.15
+    elapsed_v = np.maximum(0.0, t - (voice_start / float(sample_rate)))
+    decay_tau = max(0.14, (duration_ms * 0.58) / MS_PER_SECOND)
+    voice_env *= np.exp(-elapsed_v / decay_tau)
+    if tremolo_depth > 0.0:
+        voice_env *= 1.0 + tremolo_depth * np.sin(_TWO_PI * 5.8 * elapsed_v)
+    tail_fade = min(total_n // 3, max(24, _ms_to_samples(55.0, sample_rate)))
+    voice_env[-tail_fade:] *= 0.5 * (1.0 + np.cos(np.linspace(0.0, math.pi, tail_fade)))
 
-    # Aspirated /h/ breath noise shaped through the same vocal tract.
+    # Soft aspirated /h/ onset breath plus faint continuous vocal breathiness.
     breath_env = np.zeros(total_n, dtype=np.float64)
     breath_env[:breath_n] = np.hanning(max(2, breath_n * 2))[:breath_n]
-    noise = rng.standard_normal(total_n) * (0.48 * breath_env + 0.055 * voice_env)
+    noise = rng.standard_normal(total_n) * (0.28 * breath_env + 0.032 * voice_env)
 
-    excitation = glottal * voice_env * 2.8 + noise
-    vocal = np.zeros(total_n, dtype=np.float64)
-    for f0, f1, bw, gain in zip(
-        HO_FORMANTS_START_HZ,
-        HO_FORMANTS_END_HZ,
-        HO_FORMANT_BWS_HZ,
-        HO_FORMANT_GAINS,
-        strict=True,
-    ):
-        vocal += gain * _formant_filter(
-            excitation,
+    excitation = glottal * voice_env * 3.2 + noise
+
+    # Cascade F1 -> F2 -> F3 -> F4 reproduces the booming H2 dominance at F1 and singer's ring.
+    vocal = excitation
+    for f0, f1, bw in zip(formants_start_hz, formants_end_hz, HO_FORMANT_BWS_HZ, strict=True):
+        vocal = _formant_filter(
+            vocal,
             sample_rate,
             f0 * formant_shift,
             f1 * formant_shift,
             bw,
         )
 
-    # Subtle chest resonance warmth + gentle analog saturation.
-    return np.tanh(vocal * 1.45)
+    # Blend parallel F3/F4 singer's formant rings so upper presence matches a booming laugh.
+    f3_ring = _formant_filter(
+        excitation,
+        sample_rate,
+        formants_start_hz[2] * formant_shift,
+        formants_end_hz[2] * formant_shift,
+        HO_FORMANT_BWS_HZ[2] * 1.1,
+    )
+    f4_ring = _formant_filter(
+        excitation,
+        sample_rate,
+        formants_start_hz[3] * formant_shift,
+        formants_end_hz[3] * formant_shift,
+        HO_FORMANT_BWS_HZ[3] * 1.2,
+    )
+    peak = float(np.max(np.abs(vocal))) + 1e-9
+    f3_peak = float(np.max(np.abs(f3_ring))) + 1e-9
+    f4_peak = float(np.max(np.abs(f4_ring))) + 1e-9
+    shaped = (
+        (vocal / peak) * voice_env
+        + 0.24 * (f3_ring / f3_peak) * voice_env
+        + 0.14 * (f4_ring / f4_peak) * voice_env
+    )
+    return np.tanh(shaped * 1.35)
 
 
 def render_ho_ho_ho(
@@ -801,7 +822,7 @@ def render_ho_ho_ho(
     rng: np.random.Generator | None = None,
 ) -> RenderBuffer:
     """
-    Synthesize a jolly three-syllable bass-baritone 'Ho Ho Ho!' using formant modeling.
+    Synthesize a jolly three-syllable theatrical baritone 'Ho Ho Ho!' using cascade formants.
 
     :param sample_rate: Target sample rate in Hz.
     :param accent: Hit intensity from ``0.0`` to ``1.0``.
@@ -811,26 +832,57 @@ def render_ho_ho_ho(
     cfg = params or {}
     gen = rng if rng is not None else np.random.default_rng()
     level = _clamp(accent, MIN_ACCENT, MAX_ACCENT)
-    base_f0 = float(cfg.get("base_f0_hz", HO_BASE_F0_HZ)) * float(gen.uniform(0.95, 1.05))
-    formant_shift = float(gen.uniform(0.95, 1.05))
+    base_f0 = float(cfg.get("base_f0_hz", HO_BASE_F0_HZ)) * float(gen.uniform(0.96, 1.04))
+    formant_shift = float(gen.uniform(0.96, 1.04))
 
+    # (offset_ms, dur_ms, pitch_knots, f_start, f_end, breath_ms, tremolo, gain)
     syllables = [
-        (0.0, 295.0, base_f0 * 1.24, base_f0 * 0.96, 75.0, 0.85),
-        (335.0, 305.0, base_f0 * 1.18, base_f0 * 0.90, 72.0, 0.92),
-        (685.0, 440.0, base_f0 * 1.32, base_f0 * 0.78, 86.0, 1.00),
+        (
+            0.0,
+            390.0,
+            (base_f0 * 1.15, base_f0 * 1.25, base_f0 * 0.99),
+            (585.0, 920.0, 2580.0, 3080.0),
+            (515.0, 850.0, 2595.0, 3115.0),
+            48.0,
+            0.04,
+            0.78,
+        ),
+        (
+            480.0,
+            410.0,
+            (base_f0 * 0.97, base_f0 * 1.05, base_f0 * 0.88),
+            (485.0, 750.0, 2460.0, 3020.0),
+            (425.0, 645.0, 2460.0, 3000.0),
+            52.0,
+            0.05,
+            1.00,
+        ),
+        (
+            980.0,
+            920.0,
+            (base_f0 * 0.78, base_f0 * 0.92, base_f0 * 0.51),
+            (430.0, 795.0, 2450.0, 2790.0),
+            (370.0, 615.0, 2405.0, 2690.0),
+            62.0,
+            0.14,
+            0.90,
+        ),
     ]
-    total_ms = 1220.0
+    total_ms = 2120.0
     total_n = max(1, _ms_to_samples(total_ms, sample_rate))
     out = np.zeros(total_n, dtype=np.float64)
-    for offset_ms, dur_ms, f_start, f_end, breath_ms, gain in syllables:
+    for offset_ms, dur_ms, p_knots, f_start, f_end, breath_ms, trem, gain in syllables:
         jitter_ms = float(gen.uniform(-12.0, 12.0)) if offset_ms > 0.0 else 0.0
         start_i = max(0, _ms_to_samples(offset_ms + jitter_ms, sample_rate))
+        p_jit = float(gen.uniform(0.98, 1.02))
         syl = _render_ho_syllable(
             sample_rate,
-            dur_ms * float(gen.uniform(0.94, 1.06)),
-            f_start * float(gen.uniform(0.97, 1.03)),
-            f_end * float(gen.uniform(0.96, 1.04)),
+            dur_ms * float(gen.uniform(0.95, 1.05)),
+            (p_knots[0] * p_jit, p_knots[1] * p_jit, p_knots[2] * p_jit),
+            f_start,
+            f_end,
             breath_ms * float(gen.uniform(0.90, 1.12)),
+            trem,
             formant_shift,
             gen,
         )
