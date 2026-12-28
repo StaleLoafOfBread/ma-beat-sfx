@@ -151,3 +151,22 @@ INT24_WRAP: Final[int] = 0x1000000
 WAV_FLOAT_FORMAT_TAG: Final[int] = 3
 WAV_PCM_FORMAT_TAG: Final[int] = 1
 WAV_EXTENSIBLE_FORMAT_TAG: Final[int] = 0xFFFE
+
+# Scheduler timing, smoothing, and polyphony limits.
+DOWNBEAT_TOLERANCE_SEC: Final[float] = 0.030
+DRIFT_RESYNC_THRESHOLD_SEC: Final[float] = 0.120
+FADE_RAMP_MS: Final[float] = 10.0
+MAX_ACTIVE_VOICES: Final[int] = 64
+MIN_VALID_BPM: Final[float] = 1.0
+MAX_VALID_BPM: Final[float] = 400.0
+DEFAULT_BEATS_PER_BAR: Final[int] = 4
+DEFAULT_DRUM_POOL_SIZE: Final[int] = 4
+
+# Live HTTP RIFF/WAV streaming and FFmpeg silenceremove mitigation.
+SILENCEREMOVE_GATE_FREQ_HZ: Final[float] = 20000.0
+SILENCEREMOVE_GATE_DURATION_MS: Final[float] = 0.5
+# Amplitude 0.02 (~ -34 dB) stays safely above FFmpeg's -40 dB silenceremove threshold.
+SILENCEREMOVE_GATE_AMPLITUDE: Final[float] = 0.02
+STREAM_ROUTE_PREFIX: Final[str] = "/beat_sfx/stream"
+WAV_STREAM_UNKNOWN_SIZE: Final[int] = 0xFFFFFFFF
+STREAM_LEAD_CHUNKS: Final[int] = 2

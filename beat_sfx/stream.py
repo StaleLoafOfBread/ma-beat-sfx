@@ -1,0 +1,192 @@
+"""Live endless RIFF/WAV HTTP stream generator for Beat SFX overlays."""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import struct
+import time
+from collections.abc import AsyncGenerator, Callable
+from contextlib import suppress
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+from beat_sfx.const import (
+    CHUNK_DURATION_MS,
+    DEFAULT_BIT_DEPTH,
+    DEFAULT_CHANNELS,
+    DEFAULT_SAMPLE_RATE,
+    MS_PER_SECOND,
+    SILENCEREMOVE_GATE_AMPLITUDE,
+    SILENCEREMOVE_GATE_DURATION_MS,
+    SILENCEREMOVE_GATE_FREQ_HZ,
+    STREAM_LEAD_CHUNKS,
+    WAV_STREAM_UNKNOWN_SIZE,
+)
+from beat_sfx.scheduler import PackScheduler, SchedulerConfig, VoiceBankKey, build_voice_bank
+
+if TYPE_CHECKING:
+    from beat_sfx.models import PackDefinition, TrackTiming
+
+
+def build_streaming_wav_header(
+    sample_rate: int = DEFAULT_SAMPLE_RATE,
+    channels: int = DEFAULT_CHANNELS,
+    bit_depth: int = DEFAULT_BIT_DEPTH,
+) -> bytes:
+    """
+    Build a 44-byte RIFF/WAVE header declaring an open-ended live PCM stream.
+
+    :param sample_rate: Output sample rate in Hz.
+    :param channels: Number of interleaved PCM channels.
+    :param bit_depth: Bits per sample (e.g., ``16``).
+    """
+    block_align = channels * (bit_depth // 8)
+    byte_rate = sample_rate * block_align
+    return struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        WAV_STREAM_UNKNOWN_SIZE,
+        b"WAVE",
+        b"fmt ",
+        16,
+        1,  # PCM integer format tag
+        channels,
+        sample_rate,
+        byte_rate,
+        block_align,
+        bit_depth,
+        b"data",
+        WAV_STREAM_UNKNOWN_SIZE,
+    )
+
+
+def build_silenceremove_gate_pcm(
+    sample_rate: int = DEFAULT_SAMPLE_RATE,
+    channels: int = DEFAULT_CHANNELS,
+) -> bytes:
+    """
+    Build a sub-millisecond ~20 kHz pulse that disarms FFmpeg's ``silenceremove`` filter.
+
+    Music Assistant's overlay mixer prepends ``silenceremove=start_periods=1:start_threshold=-40dB``.
+    Emitting this inaudible pulse at sample 0 prevents FFmpeg from stripping leading silence
+    and shifting rhythmic alignment.
+
+    :param sample_rate: Output sample rate in Hz.
+    :param channels: Number of interleaved PCM channels.
+    """
+    num_frames = max(4, round(SILENCEREMOVE_GATE_DURATION_MS * sample_rate / MS_PER_SECOND))
+    t = np.arange(num_frames, dtype=np.float64) / sample_rate
+    window = np.hanning(num_frames)
+    freq = min(SILENCEREMOVE_GATE_FREQ_HZ, sample_rate * 0.45)
+    pulse = np.sin(2.0 * math.pi * freq * t) * window * SILENCEREMOVE_GATE_AMPLITUDE
+    mono_i16 = np.asarray(np.clip(pulse, -1.0, 1.0) * 32767.0, dtype="<i2")
+    if channels <= 1:
+        return mono_i16.tobytes()
+    return np.repeat(mono_i16[:, np.newaxis], channels, axis=1).tobytes()
+
+
+class OverlayStreamSession:
+    """Isolated async streaming session serving a live WAV overlay for one HTTP client."""
+
+    def __init__(
+        self,
+        pack: PackDefinition,
+        config_provider: Callable[[], SchedulerConfig],
+        timing_provider: Callable[[], TrackTiming],
+        *,
+        pace_realtime: bool = True,
+        chunk_duration_ms: int = CHUNK_DURATION_MS,
+    ) -> None:
+        """
+        Initialize an overlay stream session.
+
+        :param pack: Sound pack to synthesize.
+        :param config_provider: Callback returning the latest :class:`SchedulerConfig`.
+        :param timing_provider: Callback returning the latest :class:`TrackTiming`.
+        :param pace_realtime: Pace chunk output to monotonic wallclock when ``True``.
+        :param chunk_duration_ms: Duration of each rendered PCM chunk in milliseconds.
+        """
+        self._pack = pack
+        self._config_provider = config_provider
+        self._timing_provider = timing_provider
+        self._pace_realtime = pace_realtime
+        self._chunk_duration_ms = max(10, chunk_duration_ms)
+        self._scheduler = PackScheduler(pack, config_provider())
+        self._bank_task: asyncio.Task[None] | None = None
+        self._pending_bank_key: VoiceBankKey | None = None
+        self._closed = False
+
+    async def iter_wav_chunks(self) -> AsyncGenerator[bytes]:
+        """Yield a streaming RIFF/WAV header, gate pulse, and continuous stereo PCM chunks."""
+        cfg = self._config_provider()
+        sample_rate = cfg.sample_rate
+        chunk_frames = max(1, round(self._chunk_duration_ms * sample_rate / MS_PER_SECOND))
+        chunk_sec = chunk_frames / sample_rate
+
+        yield build_streaming_wav_header(sample_rate, DEFAULT_CHANNELS, DEFAULT_BIT_DEPTH)
+        yield build_silenceremove_gate_pcm(sample_rate, DEFAULT_CHANNELS)
+
+        start_monotonic = time.monotonic()
+        chunks_emitted = 0
+
+        try:
+            while not self._closed:
+                cfg = self._config_provider()
+                timing = self._timing_provider()
+                self._scheduler.update_config(cfg)
+                self._maybe_start_bank_build(timing, cfg)
+
+                pcm = await asyncio.to_thread(
+                    self._scheduler.render_chunk_pcm16, chunk_frames, timing
+                )
+                yield pcm
+                chunks_emitted += 1
+
+                if self._pace_realtime:
+                    target_time = (
+                        start_monotonic + (chunks_emitted - STREAM_LEAD_CHUNKS) * chunk_sec
+                    )
+                    sleep_sec = target_time - time.monotonic()
+                    if sleep_sec > 0.0:
+                        await asyncio.sleep(sleep_sec)
+        finally:
+            await self.close()
+
+    async def close(self) -> None:
+        """Stop the session and cancel any background voice-bank pre-render task."""
+        self._closed = True
+        if self._bank_task is not None and not self._bank_task.done():
+            self._bank_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._bank_task
+        self._bank_task = None
+
+    def _maybe_start_bank_build(self, timing: TrackTiming, cfg: SchedulerConfig) -> None:
+        """Kick off background pre-rendering when track tempo or key changes."""
+        desired_key, effective_bpm = self._scheduler.desired_bank_key(timing)
+        if desired_key in (self._scheduler.bank_key, self._pending_bank_key):
+            return
+        if self._bank_task is not None and not self._bank_task.done():
+            return
+
+        self._pending_bank_key = desired_key
+
+        async def _build() -> None:
+            try:
+                bank = await asyncio.to_thread(
+                    build_voice_bank,
+                    self._pack,
+                    cfg.sample_rate,
+                    effective_bpm,
+                    timing.musical_key,
+                    (cfg.enable_key_sync, None),
+                )
+                if not self._closed:
+                    self._scheduler.swap_voice_bank(bank, desired_key)
+            finally:
+                if self._pending_bank_key == desired_key:
+                    self._pending_bank_key = None
+
+        self._bank_task = asyncio.create_task(_build())

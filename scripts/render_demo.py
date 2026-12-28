@@ -259,7 +259,7 @@ def render_pack_demo(pack: PackDefinition, options: DemoOptions) -> NDArray[np.f
     for layer in pack.layers:
         _render_layer(mix, layer, ctx)
 
-    return np.tanh(mix * options.master_gain).astype(np.float32)
+    return np.asarray(np.tanh(mix * options.master_gain), dtype=np.float32)
 
 
 def _overlay_with_wav(
@@ -272,7 +272,7 @@ def _overlay_with_wav(
     out = np.zeros((total_frames, 2), dtype=np.float32)
     out[: backing.shape[0]] += backing
     out[: sfx.shape[0]] += sfx
-    return np.tanh(out).astype(np.float32)
+    return np.asarray(np.tanh(out), dtype=np.float32)
 
 
 def main() -> int:

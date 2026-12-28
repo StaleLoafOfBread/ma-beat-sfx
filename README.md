@@ -1,118 +1,124 @@
-# Music Assistant community provider template
+# Beat SFX (`ma-beat-sfx`)
 
-A community provider adds something to [Music Assistant](https://music-assistant.io) from a
-repository of its own, with its own documentation, support and releases. An administrator of a
-Music Assistant server installs it from the
-[community catalog](https://github.com/music-assistant/community-catalog).
+A [Music Assistant](https://music-assistant.io) community provider that generates real-time,
+BPM-synced (and optionally key-matched) rhythmic audio overlays locally using pure NumPy
+synthesis and optional user-supplied `.wav` sample packs.
 
-This template holds a working music source, `example_music`, that plays a few test tones without
-an account or network, with its tests, a development container and CI.
+## Built-in Sound Packs
 
-## The rules
+| ID | Name | Description |
+| --- | --- | --- |
+| `sleigh_bells` | Sleigh Bells | Synthesized sleigh bells on eighth notes with accented beats 1 and 3. |
+| `festive_chimes` | Sleigh Bells + Chimes (In Key) | Synthesized sleigh bells paired with key-matched FM chimes. |
+| `more_cowbell` | More Cowbell | Metallic dual-tone cowbell groove on quarter notes. |
+| `stadium_claps` | Stadium Claps | Multi-burst synthesized handclaps on the backbeat (2 and 4). |
+| `lofi_shaker` | Lo-Fi Shaker | Sixteenth-note shaker groove layered with a subtle vinyl noise bed. |
+| `metronome` | Practice Metronome | High woodblock on the downbeat and low woodblock on remaining beats. |
 
-A registry maintainer accepts a provider once, for what it does. A provider may do what the
-service's own app does for the user's account, reverse engineering included, but never more. The
-[community catalog rules](https://github.com/music-assistant/.github/blob/main/COMMUNITY_CATALOG_RULES.md)
-say exactly what is and is not accepted.
+## Installation
 
-A provider that talks to a music service is a good client of it: a throttler in front of its API,
-the cache for what repeats, no new requests while the service asks to wait, and no walking of the
-service's catalogue for one user action. The
-[rules for providers that stream](https://contributors.music-assistant.io/providers/streaming-rules/)
-explain this with the helpers that do it.
+### Community Catalog (once released)
 
-## From template to a listed provider
+Publish a release (for example `v0.1.0`) and submit it to the
+[Music Assistant Community Catalog](https://github.com/music-assistant/community-catalog).
+Once admitted, install **Beat SFX** from Music Assistant under **Settings -> Community Providers**.
 
-You need [Docker](https://www.docker.com/products/docker-desktop/) and
-[VS Code](https://code.visualstudio.com/) with the Dev Containers extension, on Windows, macOS or
-Linux.
+### Local Development / Manual Testing
 
-1. **Use the template.** Click **Use this template**, create your repository and open it in
-   VS Code. Choose **Reopen in Container**; the first build downloads the server and takes a few
-   minutes.
-2. **Name your provider.** Its `domain` is the unique id of the provider in `manifest.json`, such
-   as `my_service`; it is not a domain name. It holds lower case letters, digits and underscores,
-   and no other provider may use it. In the terminal of VS Code:
+Copy or clone `beat_sfx/` into your Music Assistant server's development providers folder, restart
+the server, and add **Beat SFX** under **Settings -> Music sources**. No extra Python dependencies
+are required because `numpy` ships with Music Assistant.
 
-   ```sh
-   uv run python scripts/rename.py my_service
-   uv lock
-   ```
+## Usage & Setup Notes
 
-   The script renames the folder and sets the domain in the manifest, the tests, the CI and
-   `pyproject.toml`. Then delete `scripts/rename.py`; it belongs to the template.
-   The provider may also be in a folder named `provider`, or in `providers/my_service` in a
-   repository with several providers; set `folder` in `.github/workflows/ci.yml` to that folder.
-3. **Write it.** In `manifest.json` and `strings.json`, set the name, the description, your GitHub
-   handle in `codeowners` and the address of your documentation. List in `provides` what the
-   provider offers whatever its settings or the user's account: media types such as `track` or
-   `radio`, or for a plugin its main features such as `audio_source` or `scrobble`. It is for
-   discovery only, such as the filters of the Marketplace; what the provider does always comes
-   from its code. The
-   [contributors site](https://contributors.music-assistant.io/providers/building-a-provider/)
-   explains how to build a provider.
+1. **Continuous Stream (Flow Mode) is required.** Music Assistant's queue audio overlay mixes into
+   continuous flow streams (and radio streams). Enable Continuous Stream / Flow Mode on your target
+   player before enabling an overlay.
+2. **Select a Beat SFX pack as the queue's audio overlay source** and adjust overlay volume as
+   desired.
+3. **Single-queue-per-pack caveat.** Music Assistant does not pass `queue_id` or `player_id` into
+   `get_stream_details()` for audio overlays. Each pack binds to the active playing queue whose
+   overlay selects that pack (avoid enabling the exact same pack on multiple players at once).
+4. **Live HTTP WAV transport.** Music Assistant's overlay mixer accepts `StreamType.HTTP` and
+   `StreamType.LOCAL_FILE` (not `StreamType.CUSTOM`). Beat SFX registers dynamic routes under
+   `<streamserver>/beat_sfx/stream/<pack_id>.wav` and emits a sub-millisecond ~20 kHz gate pulse at
+   sample 0 to disarm FFmpeg's `silenceremove=start_periods=1:start_threshold=-40dB` filter so beat
+   alignment is preserved.
 
-   | Path | What it is |
-   |---|---|
-   | `my_service/__init__.py` | The provider. Its comments show where the real work goes. |
-   | `my_service/manifest.json` | Its type, domain, name, code owners and requirements ([all fields](https://contributors.music-assistant.io/providers/manifest/)). |
-   | `my_service/strings.json` | Its texts in English: the name, the description and the labels of its settings. |
-   | `my_service/translations/` | Its texts in other languages the server has, such as `nl.json`. |
-   | `my_service/icon.svg` | Its icon. Optional, as are `icon_dark.svg` and `icon_monochrome.svg`. |
+## Configuration
 
-   The server's annotated templates (`_demo_music_provider`, `_demo_player_provider` and
-   `_demo_plugin_provider` in
-   [`music_assistant/providers`](https://github.com/music-assistant/server/tree/dev/music_assistant/providers))
-   list every method you can implement. A provider that asks the user for a login or another value
-   adds a [setup flow](https://contributors.music-assistant.io/providers/setup-flows/). The
-   provider runs inside the user's server: it never blocks and never writes into its own folder,
-   and its requirements install next to the server's packages, so use the versions the server
-   already has where you can.
-4. **Run it.** Run the task **Run Music Assistant** (Terminal > Run Task) or `scripts/run.sh`, or
-   press F5 to run it in the debugger. Open <http://localhost:8095>, create the first user, add
-   your provider under Settings > Music sources and play a track in the web player; speakers in
-   your network usually cannot reach a server inside the container. When the provider is not
-   offered there, the output of the server says why; when it fails to start, its entry in the
-   settings shows the error. Restart the server after a change to the code; delete `.data/` to
-   start over with an empty server. Without the container, on macOS or Linux with
-   [uv](https://docs.astral.sh/uv/) and ffmpeg 8 or newer: `uv sync`, then `scripts/run.sh`.
-5. **Test it.** `uv run pytest` checks the manifest, the texts, the requirements and the icon, and
-   boots a real server that loads the provider and asks it for a track. For your own tests,
-   `pytest_plugins = ["music_assistant.testing"]` in `tests/conftest.py` gives the fixture `mass`:
-   a started server that loads your repository, announces nothing on the network and listens only
-   on the local machine. What your provider asks of its service still goes out. Lint, type check
-   and spelling run on every commit once `uv run pre-commit install` has run (the container does
-   that). CI runs all of this and the checks the community catalog runs on every release. A check
-   that fails says exactly what is wrong;
-   [What a provider needs](https://github.com/music-assistant/community-catalog/blob/main/MAINTAINING.md#what-a-provider-needs)
-   lists the exact limits.
-6. **Publish a release:** a GitHub release, not a pre-release, whose tag is the version, such as
-   `v1.2.0`.
-7. **Submit it** with the form
-   [Submit a provider](https://github.com/music-assistant/community-catalog/issues/new?template=submit-provider.yml).
-   It needs a public repository with an open source licence and a release that passes the checks.
-   The owner of the repository or a code owner in the manifest of its latest release submits it.
-   The result of the checks appears as a comment on the issue; a registry maintainer then decides
-   once about what the provider does. The
-   [registry's README](https://github.com/music-assistant/community-catalog#admission) has the
-   details.
+| Setting | Default | Description |
+| --- | --- | --- |
+| `phase_offset_ms` | `0` | Sync offset (`-2000` to `2000` ms). **Positive values play hits earlier** relative to the track clock to compensate for downstream buffer delay; negative values delay hits. |
+| `master_gain_pct` | `70` | Overall output trim (`10` to `100`%) applied before the queue overlay volume. |
+| `enable_key_sync` | `true` | Tune harmonic synth layers (`festive_chimes`, custom `key_sync: true` layers) to the track's detected musical key when available. |
+| `untracked_behavior` | `silent` | `silent` fades out cleanly when a track has no BPM/beat analysis; `default_bpm` plays a steady grid using `default_bpm`. |
+| `default_bpm` | `120` | Tempo (`40` to `240` BPM) used when `untracked_behavior` is `default_bpm`. |
+| `custom_packs_dir` | `""` | Optional local read-only folder containing custom JSON and `.wav` sound packs. |
 
-After admission, you release whenever you want: publish a GitHub release, and nothing else is
-needed. The registry looks for new releases once a night and offers each version to the channels
-it passes on: nightly, beta, and one per stable version such as stable 2.11. When a release fails,
-or a version stops loading on a channel, the registry opens an issue on its own repository that
-mentions you with the reason, and closes it by itself when a later release passes.
-[What the nightly test reports](https://contributors.music-assistant.io/providers/building-a-provider/#what-the-nightly-test-reports)
-has the details.
+## Custom Sound Pack Format (v1)
 
-## The server version
+Place custom `.json` pack files (plus any referenced `.wav` samples) inside `custom_packs_dir`.
+Paths are strictly confined to the pack's own directory (absolute paths and `..` traversal are
+rejected). Colliding IDs are automatically namespaced with `custom_`.
 
-The server version you develop against is the `music-assistant` line in `pyproject.toml`: a release
-tag or a commit of the server after the `@`. To move to a release, run
-`uv run python scripts/server_pin.py 2.11.0` and then `uv lock`; the script also copies the
-requirements of the server's Sendspin provider, which the server starts at every boot. The
-workflow **Server pin** under Actions does the same, and pushes the move once the checks pass.
+```json
+{
+  "schema_version": 1,
+  "id": "my_claps",
+  "name": "My Claps",
+  "description": "Custom WAV claps on beats 2 and 4.",
+  "bpm_bounds": { "min": 75, "max": 145 },
+  "humanize_ms": 5,
+  "layers": [
+    {
+      "type": "sample",
+      "subdivision": 1,
+      "pattern": [0.0, 1.0, 0.0, 1.0],
+      "samples": {
+        "accent": ["clap_hard_1.wav", "clap_hard_2.wav"],
+        "normal": ["clap_soft_1.wav"]
+      },
+      "pan": 0.0,
+      "gain": 0.65
+    }
+  ]
+}
+```
 
-## Licence
+Supported synth engines for `"type": "synth"` layers: `sleigh_bells`, `fm_bell` (with optional
+`"preset": "cowbell"` or `"woodblock"`), `drum_808` (`kick`, `clap`, `snare`, `shaker`, `hat`),
+`osc_adsr` (`sine`, `triangle`, `square`, `saw`), and `noise_bed` (`pink`, `brown`, optional
+`crackle`).
 
-Apache-2.0, like Music Assistant. You may choose another open source licence for your provider.
+## Standalone Audition Script
+
+Preview DSP packs directly without starting Music Assistant:
+
+```bash
+uv run --no-project --with numpy python scripts/render_demo.py \
+  --pack sleigh_bells --bpm 120 --bars 8 --out sleigh_120.wav
+
+uv run --no-project --with numpy python scripts/render_demo.py \
+  --pack festive_chimes --bpm 112 --key "G minor" --bars 8 --out chimes_gm.wav
+
+uv run --no-project --with numpy python scripts/render_demo.py \
+  --pack sleigh_bells --bpm 120 --mix-with input.wav --out mixed.wav
+```
+
+## Development & Tests
+
+On Linux/macOS (or in the dev container / GitHub Actions CI):
+
+```bash
+uv sync
+uv run pytest
+uv run ruff check --no-fix .
+uv run ruff format --check .
+uv run mypy
+uv run codespell
+```
+
+## License
+
+Apache-2.0
