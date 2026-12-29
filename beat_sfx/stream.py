@@ -22,6 +22,7 @@ from .const import (
     SILENCEREMOVE_GATE_AMPLITUDE,
     SILENCEREMOVE_GATE_DURATION_MS,
     SILENCEREMOVE_GATE_FREQ_HZ,
+    SILENCEREMOVE_GATE_TAPER_MS,
     STREAM_MAX_LEAD_SEC,
     WAV_STREAM_UNKNOWN_SIZE,
 )
@@ -68,18 +69,25 @@ def build_silenceremove_gate_pcm(
     channels: int = DEFAULT_CHANNELS,
 ) -> bytes:
     """
-    Build a sub-millisecond ~20 kHz pulse that disarms FFmpeg's ``silenceremove`` filter.
+    Build a clickless tapered ~20 kHz burst that disarms FFmpeg's ``silenceremove`` filter.
 
-    Music Assistant's overlay mixer prepends ``silenceremove=start_periods=1:start_threshold=-40dB``.
-    Emitting this inaudible pulse at sample 0 prevents FFmpeg from stripping leading silence
-    and shifting rhythmic alignment.
+    Music Assistant's overlay mixer prepends ``silenceremove=start_periods=1:start_threshold=-40dB``,
+    which defaults to a 20 ms RMS detection window. Emitting a short raised-cosine tapered
+    ultrasonic burst above -40 dB RMS over 20 ms permanently disarms silence trimming at sample 0,
+    even when followed immediately by silence.
 
     :param sample_rate: Output sample rate in Hz.
     :param channels: Number of interleaved PCM channels.
     """
     num_frames = max(4, round(SILENCEREMOVE_GATE_DURATION_MS * sample_rate / MS_PER_SECOND))
+    taper = min(
+        num_frames // 2, max(1, round(SILENCEREMOVE_GATE_TAPER_MS * sample_rate / MS_PER_SECOND))
+    )
+    window = np.ones(num_frames, dtype=np.float64)
+    ramp = 0.5 * (1.0 - np.cos(np.pi * np.arange(taper, dtype=np.float64) / taper))
+    window[:taper] = ramp
+    window[-taper:] = ramp[::-1]
     t = np.arange(num_frames, dtype=np.float64) / sample_rate
-    window = np.hanning(num_frames)
     freq = min(SILENCEREMOVE_GATE_FREQ_HZ, sample_rate * 0.45)
     pulse = np.sin(2.0 * math.pi * freq * t) * window * SILENCEREMOVE_GATE_AMPLITUDE
     mono_i16 = np.asarray(np.clip(pulse, -1.0, 1.0) * 32767.0, dtype="<i2")
@@ -138,6 +146,8 @@ class OverlayStreamSession:
         self._pending_bank_key: VoiceBankKey | None = None
         self._ready_bank: tuple[VoiceBank, VoiceBankKey] | None = None
         self._closed = False
+        self._created_at: float = time.monotonic()
+        self._has_been_active: bool = False
 
     def _get_timing(self, stream_time_sec: float) -> TrackTiming:
         if self._timing_accepts_stream_time:
@@ -164,6 +174,8 @@ class OverlayStreamSession:
                 cfg = self._config_provider()
                 stream_time_sec = frames_emitted / sample_rate
                 timing = self._get_timing(stream_time_sec)
+                if timing.is_playing:
+                    self.mark_queue_active()
                 self._scheduler.update_config(cfg)
                 if self._ready_bank is not None:
                     bank, ready_key = self._ready_bank
@@ -191,6 +203,20 @@ class OverlayStreamSession:
     def pack_id(self) -> str:
         """Return the sound pack ID served by this stream session."""
         return self._pack.pack_id
+
+    @property
+    def created_at(self) -> float:
+        """Return the monotonic timestamp when this session was created."""
+        return self._created_at
+
+    @property
+    def has_been_active(self) -> bool:
+        """Return True once the session has observed a non-idle queue state."""
+        return self._has_been_active
+
+    def mark_queue_active(self) -> None:
+        """Record that this session's matched queue has left the ``IDLE`` state."""
+        self._has_been_active = True
 
     async def close(self) -> None:
         """Stop the session and cancel any background voice-bank pre-render task."""

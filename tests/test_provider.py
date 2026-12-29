@@ -19,6 +19,11 @@ from music_assistant_models.enums import (
 from music_assistant_models.errors import ResourceTemporarilyUnavailable
 from music_assistant_models.media_items import AudioFormat, SoundEffect
 
+from beat_sfx.const import SESSION_IDLE_GRACE_SEC
+from beat_sfx.models import TrackTiming
+from beat_sfx.packs import load_packs
+from beat_sfx.scheduler import SchedulerConfig
+from beat_sfx.stream import OverlayStreamSession
 from music_assistant.mass import MusicAssistant
 from music_assistant.models.music_provider import MusicProvider
 from tests import DOMAIN
@@ -262,5 +267,75 @@ async def test_prefetch_caps_streaming_and_backs_off_on_rate_limit(
     await beat_sfx_prov._run_queue_prefetch("q1")  # noqa: SLF001
     assert attempts == ["t1"]
     assert beat_sfx_prov._prefetch_rate_limited_until["prov_x"] > time.monotonic()  # noqa: SLF001
+
+    await provider.unload()
+
+
+async def test_idle_startup_grace_preserves_new_session(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fresh sessions survive a brief IDLE startup transition, then close normally."""
+    step = await mass.config.setup_provider(DOMAIN)
+    assert step.result is not None
+    provider = mass.get_provider(step.result["instance_id"])
+    assert isinstance(provider, MusicProvider)
+    beat_sfx_prov: Any = provider
+
+    pack = load_packs()["sleigh_bells"]
+    fake_queue = SimpleNamespace(
+        queue_id="q1",
+        display_name="Test Queue",
+        state=PlaybackState.IDLE,
+        overlay_enabled=True,
+        overlay_source=SimpleNamespace(provider=provider.instance_id, item_id="sleigh_bells"),
+    )
+    monkeypatch.setattr(mass.player_queues, "all", lambda: [fake_queue])
+
+    def _new_session() -> OverlayStreamSession:
+        return OverlayStreamSession(
+            pack=pack,
+            config_provider=SchedulerConfig,
+            timing_provider=lambda: TrackTiming(track_key="", is_playing=False),
+            pace_realtime=False,
+        )
+
+    # 1. Fresh session stays open while the queue is briefly IDLE during startup.
+    session = _new_session()
+    beat_sfx_prov._active_sessions.add(session)  # noqa: SLF001
+    beat_sfx_prov._close_orphaned_sessions()  # noqa: SLF001
+    assert session in beat_sfx_prov._active_sessions  # noqa: SLF001
+    assert not session._closed  # noqa: SLF001
+
+    # 2. Once PLAYING is observed, the session is marked active and remains open.
+    fake_queue.state = PlaybackState.PLAYING
+    beat_sfx_prov._close_orphaned_sessions()  # noqa: SLF001
+    assert session.has_been_active
+    assert session in beat_sfx_prov._active_sessions  # noqa: SLF001
+
+    # 3. Returning to IDLE after PLAYING closes the session immediately.
+    fake_queue.state = PlaybackState.IDLE
+    beat_sfx_prov._close_orphaned_sessions()  # noqa: SLF001
+    await asyncio.sleep(0)
+    assert session not in beat_sfx_prov._active_sessions  # noqa: SLF001
+    assert session._closed  # noqa: SLF001
+
+    # 4. Disabling the overlay closes even a fresh session immediately.
+    session2 = _new_session()
+    beat_sfx_prov._active_sessions.add(session2)  # noqa: SLF001
+    fake_queue.overlay_enabled = False
+    beat_sfx_prov._close_orphaned_sessions()  # noqa: SLF001
+    await asyncio.sleep(0)
+    assert session2 not in beat_sfx_prov._active_sessions  # noqa: SLF001
+    assert session2._closed  # noqa: SLF001
+
+    # 5. A fresh session whose grace period expired while IDLE is closed.
+    fake_queue.overlay_enabled = True
+    session3 = _new_session()
+    session3._created_at -= SESSION_IDLE_GRACE_SEC + 1.0  # noqa: SLF001
+    beat_sfx_prov._active_sessions.add(session3)  # noqa: SLF001
+    beat_sfx_prov._close_orphaned_sessions()  # noqa: SLF001
+    await asyncio.sleep(0)
+    assert session3 not in beat_sfx_prov._active_sessions  # noqa: SLF001
+    assert session3._closed  # noqa: SLF001
 
     await provider.unload()

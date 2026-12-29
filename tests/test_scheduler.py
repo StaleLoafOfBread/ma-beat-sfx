@@ -14,6 +14,7 @@ from beat_sfx import scheduler as sched_mod
 from beat_sfx import stream as stream_mod
 from beat_sfx.const import (
     DEFAULT_SAMPLE_RATE,
+    SILENCEREMOVE_WINDOW_MS,
     UNTRACKED_DEFAULT_BPM,
     UNTRACKED_SILENT,
     WAV_STREAM_UNKNOWN_SIZE,
@@ -283,8 +284,14 @@ def test_streaming_wav_header_gate_and_session() -> None:
     gate = build_silenceremove_gate_pcm(SAMPLE_RATE, channels=2)
     gate_samples = np.frombuffer(gate, dtype="<i2")
     peak_norm = float(np.max(np.abs(gate_samples))) / 32768.0
-    # Must exceed FFmpeg's -40 dB (0.01) silenceremove threshold.
+    # Must exceed FFmpeg's -40 dB (0.01) silenceremove threshold on both peak and 20 ms RMS.
     assert peak_norm > 0.012
+    ch0 = gate_samples.reshape(-1, 2)[:, 0].astype(np.float64) / 32768.0
+    window_frames = round(SILENCEREMOVE_WINDOW_MS * SAMPLE_RATE / 1000.0)
+    rms_20ms = float(np.sqrt(np.sum(ch0**2) / max(window_frames, ch0.size)))
+    assert rms_20ms > 0.015
+    assert abs(float(ch0[0])) < 1e-4
+    assert abs(float(ch0[-1])) < 1e-4
 
     pack = load_packs()["sleigh_bells"]
     timing = TrackTiming(track_key="t1", bpm=120.0, elapsed_sec=0.0, is_playing=True)
@@ -295,6 +302,7 @@ def test_streaming_wav_header_gate_and_session() -> None:
         pace_realtime=False,
         chunk_duration_ms=50,
     )
+    assert not session.has_been_active
 
     async def _collect_three() -> list[bytes]:
         gen = session.iter_wav_chunks()
@@ -303,6 +311,7 @@ def test_streaming_wav_header_gate_and_session() -> None:
         return chunks
 
     emitted = asyncio.run(_collect_three())
+    assert session.has_been_active
     assert emitted[0] == header
     assert emitted[1] == gate
     expected_pcm_bytes = round(0.05 * SAMPLE_RATE) * 2 * 2

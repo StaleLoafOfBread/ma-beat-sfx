@@ -82,6 +82,7 @@ from .const import (
     PREFETCH_PACING_SEC,
     PREFETCH_RATE_LIMIT_COOLDOWN_SEC,
     PREFETCH_TRACK_TIMEOUT_SEC,
+    SESSION_IDLE_GRACE_SEC,
     STREAM_ROUTE_PREFIX,
     UNTRACKED_DEFAULT_BPM,
     UNTRACKED_SILENT,
@@ -443,9 +444,19 @@ class BeatSfxProvider(MusicProvider):
 
     def _close_orphaned_sessions(self) -> None:
         """Close active stream sessions whose queue went idle, switched packs, or stopped using us."""
+        now = time.monotonic()
         for session in list(self._active_sessions):
             matched = self._find_matching_queue(session.pack_id)
-            if matched is None or matched.state == PlaybackState.IDLE:
+            if matched is None:
+                self._active_sessions.discard(session)
+                self.mass.create_task(session.close())
+                continue
+            if matched.state != PlaybackState.IDLE:
+                session.mark_queue_active()
+                continue
+            # Allow a brief startup grace period while a restarting queue transitions back
+            # from IDLE to PLAYING so brand-new HTTP overlay sessions are not closed early.
+            if session.has_been_active or (now - session.created_at) >= SESSION_IDLE_GRACE_SEC:
                 self._active_sessions.discard(session)
                 self.mass.create_task(session.close())
 
@@ -939,6 +950,9 @@ class BeatSfxProvider(MusicProvider):
             config_provider=self._scheduler_config,
             timing_provider=partial(self._resolve_timing_for_pack, pack_id),
         )
+        matched = self._find_matching_queue(pack_id)
+        if matched is not None and matched.state != PlaybackState.IDLE:
+            session.mark_queue_active()
         self._active_sessions.add(session)
         try:
             async for chunk in session.iter_wav_chunks():

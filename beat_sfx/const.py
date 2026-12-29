@@ -268,9 +268,13 @@ DEFAULT_DRUM_POOL_SIZE: Final[int] = 4
 
 # Live HTTP RIFF/WAV streaming and FFmpeg silenceremove mitigation.
 SILENCEREMOVE_GATE_FREQ_HZ: Final[float] = 20000.0
-SILENCEREMOVE_GATE_DURATION_MS: Final[float] = 0.5
-# Amplitude 0.02 (~ -34 dB) stays safely above FFmpeg's -40 dB silenceremove threshold.
-SILENCEREMOVE_GATE_AMPLITUDE: Final[float] = 0.02
+SILENCEREMOVE_GATE_DURATION_MS: Final[float] = 16.0
+SILENCEREMOVE_GATE_TAPER_MS: Final[float] = 2.0
+# A 16 ms tapered 20 kHz pulse at 0.03 amplitude (-30.5 dB peak) produces -35.2 dB RMS
+# over FFmpeg's default 20 ms silenceremove RMS window, safely above the -40 dB threshold.
+SILENCEREMOVE_GATE_AMPLITUDE: Final[float] = 0.03
+SILENCEREMOVE_WINDOW_MS: Final[float] = 20.0
+SESSION_IDLE_GRACE_SEC: Final[float] = 5.0
 STREAM_ROUTE_PREFIX: Final[str] = "/beat_sfx/stream"
 WAV_STREAM_UNKNOWN_SIZE: Final[int] = 0xFFFFFFFF
 STREAM_MAX_LEAD_SEC: Final[float] = 2.0
