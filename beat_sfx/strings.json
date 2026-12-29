@@ -44,6 +44,15 @@
         "default_bpm": "Use default BPM"
       }
     },
+    "analysis_prefetch": {
+      "label": "Queue analysis prefetch",
+      "description": "How far ahead to request audio analysis for upcoming tracks in the active queue.",
+      "options": {
+        "off": "Off",
+        "next": "Next track (default)",
+        "endless": "Entire queue"
+      }
+    },
     "default_bpm": {
       "label": "Default BPM",
       "description": "Tempo used for unanalyzed tracks when set to use default BPM."

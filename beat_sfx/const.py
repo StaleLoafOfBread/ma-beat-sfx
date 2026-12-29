@@ -26,6 +26,13 @@ CONF_ENABLE_VOCAL_DUCKING: Final[str] = "enable_vocal_ducking"
 CONF_ENABLE_ADAPTIVE_DENSITY: Final[str] = "enable_adaptive_density"
 CONF_ENABLE_TONE_MATCH: Final[str] = "enable_tone_match"
 CONF_ENABLE_HUMANIZATION: Final[str] = "enable_humanization"
+CONF_ANALYSIS_PREFETCH: Final[str] = "analysis_prefetch"
+
+PREFETCH_OFF: Final[str] = "off"
+PREFETCH_NEXT: Final[str] = "next"
+PREFETCH_ENDLESS: Final[str] = "endless"
+DEFAULT_ANALYSIS_PREFETCH: Final[str] = PREFETCH_NEXT
+PREFETCH_PACING_SEC: Final[float] = 0.5
 
 UNTRACKED_SILENT: Final[str] = "silent"
 UNTRACKED_DEFAULT_BPM: Final[str] = "default_bpm"

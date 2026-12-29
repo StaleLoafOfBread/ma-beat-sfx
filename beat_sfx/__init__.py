@@ -38,6 +38,7 @@ from music_assistant.models.music_provider import MusicProvider
 from .const import (
     ANALYSIS_MAX_RETRIES,
     ANALYSIS_RETRY_INTERVAL_SEC,
+    CONF_ANALYSIS_PREFETCH,
     CONF_CUSTOM_PACKS_DIR,
     CONF_DEFAULT_BPM,
     CONF_ENABLE_ADAPTIVE_DENSITY,
@@ -49,6 +50,7 @@ from .const import (
     CONF_MASTER_GAIN_PCT,
     CONF_PHASE_OFFSET_MS,
     CONF_UNTRACKED_BEHAVIOR,
+    DEFAULT_ANALYSIS_PREFETCH,
     DEFAULT_BIT_DEPTH,
     DEFAULT_BPM,
     DEFAULT_BPM_RANGE,
@@ -66,6 +68,10 @@ from .const import (
     DEFAULT_UNTRACKED_BEHAVIOR,
     MASTER_GAIN_RANGE_PCT,
     PHASE_OFFSET_RANGE_MS,
+    PREFETCH_ENDLESS,
+    PREFETCH_NEXT,
+    PREFETCH_OFF,
+    PREFETCH_PACING_SEC,
     STREAM_ROUTE_PREFIX,
     UNTRACKED_DEFAULT_BPM,
     UNTRACKED_SILENT,
@@ -186,6 +192,17 @@ class BeatSfxProvider(MusicProvider):
                 options=[
                     ConfigValueOption(UNTRACKED_SILENT),
                     ConfigValueOption(UNTRACKED_DEFAULT_BPM),
+                ],
+                immediate_apply=True,
+            ),
+            ConfigEntry(
+                key=CONF_ANALYSIS_PREFETCH,
+                type=ConfigEntryType.STRING,
+                default_value=DEFAULT_ANALYSIS_PREFETCH,
+                options=[
+                    ConfigValueOption(PREFETCH_OFF),
+                    ConfigValueOption(PREFETCH_NEXT),
+                    ConfigValueOption(PREFETCH_ENDLESS),
                 ],
                 immediate_apply=True,
             ),
@@ -494,6 +511,43 @@ class BeatSfxProvider(MusicProvider):
                 fallback = queue
         return fallback
 
+    def _prefetch_queue_analysis(self, queue: PlayerQueue) -> None:
+        """Prefetch audio analysis according to the ``analysis_prefetch`` setting."""
+        mode = str(self.config.get_value(CONF_ANALYSIS_PREFETCH) or DEFAULT_ANALYSIS_PREFETCH)
+        if mode == PREFETCH_OFF:
+            return
+        if queue.next_item is not None:
+            self._ensure_analysis_requested(queue.next_item)
+        if mode != PREFETCH_ENDLESS:
+            return
+        task_name = f"beat_sfx_prefetch_{queue.queue_id}"
+        existing = getattr(self, "_prefetch_tasks", {}).get(queue.queue_id)
+        if existing is not None and not existing.done():
+            return
+        if not hasattr(self, "_prefetch_tasks"):
+            self._prefetch_tasks: dict[str, asyncio.Task[None]] = {}
+        self._prefetch_tasks[queue.queue_id] = self.mass.create_task(
+            self._run_endless_prefetch(queue.queue_id), name=task_name
+        )
+
+    async def _run_endless_prefetch(self, queue_id: str) -> None:
+        """Gently request analysis for remaining items in ``queue_id``."""
+        try:
+            queue = self.mass.player_queues.get(queue_id)
+            if queue is None:
+                return
+            start_idx = (queue.current_index or 0) + 1
+            for q_item in self.mass.player_queues.items(queue_id)[start_idx:]:
+                if (
+                    str(self.config.get_value(CONF_ANALYSIS_PREFETCH) or DEFAULT_ANALYSIS_PREFETCH)
+                    != PREFETCH_ENDLESS
+                ):
+                    return
+                self._ensure_analysis_requested(q_item)
+                await asyncio.sleep(PREFETCH_PACING_SEC)
+        except asyncio.CancelledError:
+            return
+
     def _resolve_flow_stream_position(
         self,
         queue: PlayerQueue,
@@ -549,8 +603,7 @@ class BeatSfxProvider(MusicProvider):
                 item, elapsed_sec = flow_pos
 
         self._ensure_analysis_requested(item)
-        if queue.next_item is not None:
-            self._ensure_analysis_requested(queue.next_item)
+        self._prefetch_queue_analysis(queue)
 
         identity = self._extract_track_identity(item)
         analysis = None

@@ -53,6 +53,7 @@ are required because `numpy` ships with Music Assistant.
 | `enable_tone_match` | `true` | Warm bright effects on dark tracks using spectral centroid and trim high-end overlap during cymbal-heavy sections. |
 | `enable_humanization` | `true` | Add subtle per-hit pitch, velocity, stereo drift, and 4-bar phrase downbeat emphasis (keeping key-synced layers in tune). |
 | `untracked_behavior` | `silent` | `silent` fades out cleanly when a track has no BPM/beat analysis; `default_bpm` plays a steady grid using `default_bpm`. |
+| `analysis_prefetch` | `next` | How far ahead to request audio analysis: `off` (current track only), `next` (current + next track), or `endless` (gently pre-analyze the entire queue). |
 | `default_bpm` | `120` | Tempo (`40` to `240` BPM) used when `untracked_behavior` is `default_bpm`. |
 | `custom_packs_dir` | `""` | Optional local read-only folder containing custom JSON and `.wav` sound packs. |
 
