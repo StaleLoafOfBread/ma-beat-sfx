@@ -11,10 +11,12 @@ from typing import TYPE_CHECKING, Any
 from music_assistant_models.enums import (
     ContentType,
     MediaType,
+    PlaybackState,
     ProviderTier,
     ProviderType,
     StreamType,
 )
+from music_assistant_models.errors import ResourceTemporarilyUnavailable
 from music_assistant_models.media_items import AudioFormat, SoundEffect
 
 from music_assistant.mass import MusicAssistant
@@ -175,5 +177,90 @@ async def test_analysis_retries_continue_and_preanalyze_caches_result(
     cached = beat_sfx_prov._analysis_cache["fake_music:track_2"]  # noqa: SLF001
     assert cached is not None
     assert cached.beats == [0.5, 1.0]
+
+    await provider.unload()
+
+
+async def test_prefetch_caps_streaming_and_backs_off_on_rate_limit(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Endless mode caps streaming providers at next track and pauses on rate limits."""
+    step = await mass.config.setup_provider(DOMAIN)
+    assert step.result is not None
+    provider = mass.get_provider(step.result["instance_id"])
+    assert isinstance(provider, MusicProvider)
+    beat_sfx_prov: Any = provider
+
+    items = [
+        SimpleNamespace(
+            streamdetails=SimpleNamespace(
+                item_id=f"t{i}", provider="prov_x", media_type=MediaType.TRACK
+            ),
+            media_item=None,
+        )
+        for i in range(4)
+    ]
+    fake_queue = SimpleNamespace(
+        queue_id="q1",
+        state=PlaybackState.PLAYING,
+        current_index=0,
+        next_item=items[1],
+        overlay_enabled=True,
+        overlay_source=SimpleNamespace(provider=provider.instance_id, item_id="sleigh_bells"),
+    )
+    monkeypatch.setattr(provider.config, "get_value", lambda _k: "endless")
+    monkeypatch.setattr(mass.player_queues, "get", lambda _qid: fake_queue)
+    monkeypatch.setattr(mass.player_queues, "items", lambda _qid: items)
+
+    async def _no_stored(*_a: Any, **_kw: Any) -> Any:
+        return None
+
+    monkeypatch.setattr(mass.streams.audio_analysis, "get_audio_analysis", _no_stored)
+
+    preanalyzed: list[str] = []
+
+    async def _record_preanalyze(item_id: str, _prov: str, _key: str) -> None:
+        preanalyzed.append(item_id)
+
+    monkeypatch.setattr(beat_sfx_prov, "_preanalyze_track", _record_preanalyze)
+
+    class _StreamingProv(MusicProvider):
+        @property
+        def is_streaming_provider(self) -> bool:
+            return True
+
+    class _LocalProv(MusicProvider):
+        @property
+        def is_streaming_provider(self) -> bool:
+            return False
+
+    fake_stream_prov = _StreamingProv.__new__(_StreamingProv)
+    fake_stream_prov.available = True
+    monkeypatch.setattr(
+        mass, "get_provider", lambda pid, *_a, **_kw: fake_stream_prov if pid == "prov_x" else None
+    )
+    await beat_sfx_prov._run_queue_prefetch("q1")  # noqa: SLF001
+    assert preanalyzed == ["t1"]
+
+    preanalyzed.clear()
+    fake_local_prov = _LocalProv.__new__(_LocalProv)
+    fake_local_prov.available = True
+    monkeypatch.setattr(
+        mass, "get_provider", lambda pid, *_a, **_kw: fake_local_prov if pid == "prov_x" else None
+    )
+    await beat_sfx_prov._run_queue_prefetch("q1")  # noqa: SLF001
+    assert preanalyzed == ["t1", "t2", "t3"]
+
+    # Rate-limit error aborts loop immediately and records cooldown.
+    attempts: list[str] = []
+
+    async def _rate_limited(item_id: str, _prov: str, _key: str) -> None:
+        attempts.append(item_id)
+        raise ResourceTemporarilyUnavailable("429 too many requests")
+
+    monkeypatch.setattr(beat_sfx_prov, "_preanalyze_track", _rate_limited)
+    await beat_sfx_prov._run_queue_prefetch("q1")  # noqa: SLF001
+    assert attempts == ["t1"]
+    assert beat_sfx_prov._prefetch_rate_limited_until["prov_x"] > time.monotonic()  # noqa: SLF001
 
     await provider.unload()
