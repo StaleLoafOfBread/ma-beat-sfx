@@ -657,9 +657,9 @@ def render_osc_adsr(
     :param freq_hz: Oscillator frequency in Hz.
     :param accent: Hit intensity from ``0.0`` to ``1.0``.
     :param params: Optional dict supporting ``waveform`` (``"sine"``, ``"triangle"``,
-        ``"square"``, ``"saw"``), ``attack_ms``, ``decay_ms``, ``sustain``,
-        ``hold_ms``, and ``release_ms``.
-    :param rng: Unused; accepted for uniform engine signature.
+        ``"square"``, ``"saw"``, ``"theremin"``), ``attack_ms``, ``decay_ms``, ``sustain``,
+        ``hold_ms``, ``release_ms``, ``vibrato_hz``, and ``vibrato_depth``.
+    :param rng: Optional NumPy random generator for subtle pitch and envelope variance.
     """
     cfg = params or {}
     gen = rng if rng is not None else np.random.default_rng()

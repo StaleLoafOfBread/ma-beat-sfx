@@ -410,7 +410,7 @@ class BeatGrid:
                 self._append_interval(
                     events,
                     (t0, t1),
-                    (base_bar_beat, bar_idx),
+                    (base_bar_beat % self._beats_per_bar, bar_idx),
                     subdivision,
                     start_sec,
                     end_sec,
@@ -506,7 +506,7 @@ def _build_atmospheric_layer_bank(
             for _ in range(DEFAULT_RAIN_POOL_SIZE)
         )
         normal_pool = tuple(
-            render_rain_pulse(sample_rate, accent=0.58, params=layer.params, rng=rng)
+            render_rain_pulse(sample_rate, accent=1.0, params=layer.params, rng=rng)
             for _ in range(DEFAULT_RAIN_POOL_SIZE)
         )
         max_anchor = max((b.anchor_offset_samples for b in (*accent_pool, *normal_pool)), default=0)
@@ -589,7 +589,7 @@ def _build_layer_bank(  # noqa: PLR0911, PLR0913
             for _ in range(DEFAULT_DRUM_POOL_SIZE)
         )
         normal_pool = tuple(
-            render_drum_808(sample_rate, accent=0.65, params=layer.params, rng=rng)
+            render_drum_808(sample_rate, accent=1.0, params=layer.params, rng=rng)
             for _ in range(DEFAULT_DRUM_POOL_SIZE)
         )
         return LayerBank(accent_pool=accent_pool, normal_pool=normal_pool)
@@ -606,7 +606,7 @@ def _build_layer_bank(  # noqa: PLR0911, PLR0913
             for _ in range(DEFAULT_DRUM_POOL_SIZE)
         )
         normal_pool = tuple(
-            render_fm_bell(sample_rate, freq_hz=freq_hz, accent=0.72, params=layer.params, rng=rng)
+            render_fm_bell(sample_rate, freq_hz=freq_hz, accent=1.0, params=layer.params, rng=rng)
             for _ in range(DEFAULT_DRUM_POOL_SIZE)
         )
         return LayerBank(accent_pool=accent_pool, normal_pool=normal_pool)
@@ -968,6 +968,9 @@ class PackScheduler:
         if buf is None:
             return
 
+        accent_scale = (
+            accent / base_accent if (layer_bank.step_buffers and base_accent > 0.0) else accent
+        )
         sample_rate = self._config.sample_rate
         speed = max(0.25, timing.playback_speed) if timing is not None else 1.0
         humanize_sec = self._pack.humanize_ms / MS_PER_SECOND
@@ -981,7 +984,7 @@ class PackScheduler:
             buf.samples,
             hit_sample - effective_anchor,
             layer,
-            accent,
+            accent_scale,
             pan_override=pan_override,
             playback_rate=playback_rate,
         )
@@ -1077,12 +1080,8 @@ class PackScheduler:
                 return
 
         pan_l, pan_r = _pan_gains(layer.pan if pan_override is None else pan_override)
-        # Pitched layers bake accent into their rendered buffers; pooled layers scale dynamically.
-        scale = (
-            layer.gain
-            if layer.engine in (ENGINE_FM_BELL, ENGINE_OSC_ADSR, ENGINE_DRUM_808)
-            else layer.gain * accent
-        )
+        # Pooled buffers render at full accent; step_buffers pass a relative accent ratio.
+        scale = layer.gain * accent
         # Trigger a short fade-out on the oldest non-fading voice of this layer to avoid mud.
         active_on_layer = [
             v for v in self._active_voices if v.layer_idx == layer_idx and v.fade_out_total == 0
@@ -1106,7 +1105,13 @@ class PackScheduler:
             )
         )
         if len(self._active_voices) > MAX_ACTIVE_VOICES:
-            self._active_voices.pop(0)
+            for old_voice in self._active_voices:
+                if old_voice.fade_out_total == 0:
+                    old_voice.fade_out_total = steal_fade
+                    old_voice.fade_out_remaining = steal_fade
+                    break
+            if len(self._active_voices) > MAX_ACTIVE_VOICES + 16:
+                self._active_voices.pop(0)
 
     @staticmethod
     def _slice_voice_chunk(

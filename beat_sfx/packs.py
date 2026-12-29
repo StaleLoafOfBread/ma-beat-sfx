@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import struct
 import wave
 from pathlib import Path
@@ -17,6 +18,10 @@ if TYPE_CHECKING:
 from .const import (
     CUSTOM_PACK_ID_PREFIX,
     DEFAULT_OCTAVE,
+    ENGINE_DRUM_808,
+    ENGINE_FM_BELL,
+    ENGINE_NOISE_BED,
+    ENGINE_OSC_ADSR,
     INT24_SIGN_BIT,
     INT24_WRAP,
     LAYER_TYPE_SAMPLE,
@@ -52,6 +57,47 @@ from .models import BpmBounds, LayerDef, PackDefinition, RenderBuffer
 
 LOGGER = logging.getLogger(__name__)
 BUILTIN_PACKS_DIR = Path(__file__).parent / "packs"
+
+_SYNTH_ENUM_PARAMS: dict[str, tuple[str, str, frozenset[str]]] = {
+    ENGINE_DRUM_808: ("mode", "clap", frozenset({"kick", "clap", "snare", "shaker", "hat"})),
+    ENGINE_OSC_ADSR: (
+        "waveform",
+        "sine",
+        frozenset({"sine", "triangle", "square", "saw", "theremin"}),
+    ),
+    ENGINE_FM_BELL: ("preset", "", frozenset({"", "cowbell", "woodblock"})),
+    ENGINE_NOISE_BED: ("color", "pink", frozenset({"pink", "brown"})),
+}
+_NUMERIC_SYNTH_PARAMS: frozenset[str] = frozenset(
+    {
+        "duration_ms",
+        "decay_ms",
+        "freq_hz",
+        "freq_low_hz",
+        "freq_high_hz",
+        "attack_ms",
+        "hold_ms",
+        "release_ms",
+        "sustain",
+        "ratio",
+        "mod_index",
+        "mod_decay_ms",
+        "crack_ms",
+        "low_hz",
+        "high_hz",
+        "shake_ms",
+        "pre_shake_ms",
+        "tail_ms",
+        "brightness",
+        "crackle",
+        "vibrato_hz",
+        "vibrato_depth",
+        "bpm",
+        "start_hz",
+        "end_hz",
+        "pitch_decay_ms",
+    }
+)
 
 
 def load_packs(custom_packs_dir: str | Path | None = None) -> dict[str, PackDefinition]:
@@ -344,6 +390,25 @@ def _parse_cooldown_bars(cooldown_bars: Any) -> int:
     return cooldown_bars
 
 
+def _validate_synth_params(engine: str, params: dict[str, Any]) -> None:
+    """Validate engine-specific mode/preset enums and numeric synth parameter types."""
+    enum_spec = _SYNTH_ENUM_PARAMS.get(engine)
+    if enum_spec is not None:
+        key, default, allowed = enum_spec
+        raw_val = params.get(key, default)
+        if not isinstance(raw_val, str) or raw_val.lower() not in allowed:
+            raise ValueError(f"Invalid {engine} {key} {raw_val!r}")
+
+    for key in _NUMERIC_SYNTH_PARAMS:
+        if key not in params:
+            continue
+        val = params[key]
+        if key == "bpm" and val is None:
+            continue
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+            raise ValueError(f"Synth param {key!r} must be a finite number, got {val!r}")
+
+
 def _parse_synth_layer(
     raw: dict[str, Any],
     common: tuple[
@@ -358,6 +423,7 @@ def _parse_synth_layer(
     params = raw.get("params", {})
     if not isinstance(params, dict):
         raise TypeError("Synth layer 'params' must be an object")
+    _validate_synth_params(engine, params)
     return LayerDef(
         layer_type=LAYER_TYPE_SYNTH,
         subdivision=subdivision,

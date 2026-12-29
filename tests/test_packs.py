@@ -19,7 +19,7 @@ EXPECTED_BUILTIN_PACKS = {
 
 
 def test_all_builtin_packs_load_and_validate() -> None:
-    """All six built-in starter packs load cleanly without custom directories."""
+    """All built-in packs load cleanly without custom directories."""
     packs = load_packs()
     assert EXPECTED_BUILTIN_PACKS.issubset(packs)
     for pack_id in EXPECTED_BUILTIN_PACKS:
@@ -151,6 +151,39 @@ def test_wav_decoder_accepts_data_chunk_before_fmt() -> None:
     assert sample_rate == 48000
     assert samples.shape == (2, 1)
     assert abs(float(samples[1, 0]) - 0.5) < 1e-4
+
+
+def test_invalid_synth_params_are_rejected_at_load_time(tmp_path: Path) -> None:
+    """Invalid synth enum values and non-numeric params are skipped cleanly by load_packs."""
+    bad_packs = {
+        "bad_drum_mode": {"engine": "drum_808", "params": {"mode": "laser"}},
+        "bad_waveform": {"engine": "osc_adsr", "params": {"waveform": "chaos"}},
+        "bad_decay_type": {"engine": "fm_bell", "params": {"decay_ms": "fast"}},
+        "null_freq_hz": {"engine": "fm_bell", "params": {"freq_hz": None}},
+    }
+    for pack_id, layer_extra in bad_packs.items():
+        (tmp_path / f"{pack_id}.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "id": pack_id,
+                    "name": pack_id,
+                    "bpm_bounds": {"min": 80, "max": 140},
+                    "layers": [
+                        {
+                            "type": "synth",
+                            "subdivision": 1,
+                            "pattern": [1.0],
+                            **layer_extra,
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+    packs = load_packs(tmp_path)
+    for pack_id in bad_packs:
+        assert pack_id not in packs
 
 
 def test_wav_round_trip_and_resample(tmp_path: Path) -> None:

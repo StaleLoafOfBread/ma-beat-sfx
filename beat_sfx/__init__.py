@@ -410,22 +410,25 @@ class BeatSfxProvider(MusicProvider):
             ),
         )
 
+    def _close_orphaned_sessions(self) -> None:
+        """Close active stream sessions whose queue went idle, switched packs, or stopped using us."""
+        for session in list(self._active_sessions):
+            matched = self._find_matching_queue(session.pack_id)
+            if matched is None or matched.state == PlaybackState.IDLE:
+                self._active_sessions.discard(session)
+                self.mass.create_task(session.close())
+
     def _on_queue_event(self, event: MassEvent) -> None:
         """Prefetch audio analysis whenever a queue switches to a new track."""
+        if self._active_sessions:
+            self._close_orphaned_sessions()
         queue_id = event.object_id
         if not queue_id:
             return
         queue = self.mass.player_queues.get(queue_id)
         if queue is None or queue.current_item is None:
             return
-        if not self._queue_uses_provider(queue):
-            return
-        if queue.state == PlaybackState.IDLE:
-            overlay_item = queue.overlay_source.item_id if queue.overlay_source else None
-            for session in list(self._active_sessions):
-                if overlay_item and session.pack_id == overlay_item:
-                    self._active_sessions.discard(session)
-                    self.mass.create_task(session.close())
+        if queue.state == PlaybackState.IDLE or not self._queue_uses_provider(queue):
             return
         self._ensure_analysis_requested(queue.current_item)
         self._prefetch_queue_analysis(queue)

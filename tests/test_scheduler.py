@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import struct
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from beat_sfx import scheduler as sched_mod
+from beat_sfx import stream as stream_mod
 from beat_sfx.const import (
     DEFAULT_SAMPLE_RATE,
     UNTRACKED_DEFAULT_BPM,
@@ -30,6 +33,9 @@ from beat_sfx.stream import (
     build_silenceremove_gate_pcm,
     build_streaming_wav_header,
 )
+
+if TYPE_CHECKING:
+    import pytest
 
 SAMPLE_RATE = DEFAULT_SAMPLE_RATE
 
@@ -438,3 +444,108 @@ def test_playback_speed_scales_scheduled_hit_timing() -> None:
     out = scheduler.render_chunk_float32(SAMPLE_RATE, timing)[:, 0]
     first_hit_sec = int(np.argmax(np.abs(out) > 1e-3)) / SAMPLE_RATE
     assert abs(first_hit_sec - 0.5) < 0.02
+
+
+def test_tracked_events_wrap_outro_step_in_bar() -> None:
+    """Post-``beats[-1]`` outro extrapolation wraps ``step_in_bar`` modulo steps per bar."""
+    grid = BeatGrid(
+        effective_bpm=120.0, beats=(0.0, 0.5, 1.0, 1.5), downbeats=(0.0,), beats_per_bar=4
+    )
+    events = grid.events_in_window(1.5, 3.6, subdivision=1)
+    assert [(round(e.time_sec, 3), e.step_in_bar, e.bar_index) for e in events] == [
+        (1.5, 3, 0),
+        (2.0, 0, 1),
+        (2.5, 1, 1),
+        (3.0, 2, 1),
+        (3.5, 3, 1),
+    ]
+
+
+def test_drum_808_scales_with_pattern_accent_and_adaptive_density() -> None:
+    """Pooled drum_808 hits respect pattern accent levels rather than ignoring them."""
+    pack = PackDefinition(
+        pack_id="drum_accent_test",
+        name="Drum Accent Test",
+        description="",
+        bpm_bounds=BpmBounds(min_bpm=60.0, max_bpm=180.0),
+        humanize_ms=0.0,
+        layers=(
+            LayerDef(
+                layer_type="synth",
+                engine="drum_808",
+                subdivision=1,
+                pattern=(1.0, 0.25),
+                params={"mode": "kick"},
+            ),
+        ),
+        source_dir=Path(),
+    )
+    cfg = SchedulerConfig(
+        sample_rate=SAMPLE_RATE,
+        master_gain=1.0,
+        enable_humanization=False,
+        enable_adaptive_density=False,
+    )
+    scheduler = PackScheduler(pack, cfg, rng=np.random.default_rng(1))
+    strong = scheduler.render_chunk_float32(
+        SAMPLE_RATE // 2,
+        TrackTiming(track_key="t", bpm=120.0, elapsed_sec=0.0, is_playing=True),
+    )
+    # Use a fresh scheduler starting on beat 1 (accent=0.25) so beat 0 tail does not overlap.
+    weak_sched = PackScheduler(pack, cfg, rng=np.random.default_rng(1))
+    weak = weak_sched.render_chunk_float32(
+        SAMPLE_RATE // 2,
+        TrackTiming(track_key="t", bpm=120.0, elapsed_sec=0.5, is_playing=True),
+    )
+    assert float(np.max(np.abs(strong))) > float(np.max(np.abs(weak))) * 2.5
+
+
+def test_stream_session_avoids_duplicate_voice_bank_builds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OverlayStreamSession builds the initial bank once and swaps ready banks before rebuilding."""
+    calls: list[tuple[float | None, str]] = []
+    real_build = sched_mod.build_voice_bank
+
+    def _counting_scheduler_build(*args: Any, **kwargs: Any) -> sched_mod.VoiceBank:
+        calls.append((args[2], "sync"))
+        return real_build(*args, **kwargs)
+
+    def _counting_stream_build(*args: Any, **kwargs: Any) -> sched_mod.VoiceBank:
+        calls.append((args[2], "async"))
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr(sched_mod, "build_voice_bank", _counting_scheduler_build)
+    monkeypatch.setattr(stream_mod, "build_voice_bank", _counting_stream_build)
+
+    pack = load_packs()["sleigh_bells"]
+    state = {"bpm": 120.0}
+    session = OverlayStreamSession(
+        pack=pack,
+        config_provider=lambda: SchedulerConfig(sample_rate=SAMPLE_RATE),
+        timing_provider=lambda: TrackTiming(
+            track_key="t1", bpm=state["bpm"], elapsed_sec=0.0, is_playing=True
+        ),
+        pace_realtime=False,
+        chunk_duration_ms=50,
+    )
+
+    async def _run() -> None:
+        gen = session.iter_wav_chunks()
+        # header, gate, first PCM chunk -> only 1 sync build
+        for _ in range(3):
+            await anext(gen)
+        assert calls == [(120.0, "sync")]
+
+        # Change BPM -> triggers 1 background build
+        state["bpm"] = 100.0
+        await anext(gen)
+        if session._bank_task is not None:  # noqa: SLF001
+            await session._bank_task  # noqa: SLF001
+        # Next chunk swaps ready bank BEFORE checking whether a rebuild is needed
+        await anext(gen)
+        await anext(gen)
+        await gen.aclose()
+
+    asyncio.run(_run())
+    assert calls == [(120.0, "sync"), (100.0, "async")]

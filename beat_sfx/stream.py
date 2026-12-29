@@ -165,11 +165,12 @@ class OverlayStreamSession:
                 stream_time_sec = frames_emitted / sample_rate
                 timing = self._get_timing(stream_time_sec)
                 self._scheduler.update_config(cfg)
-                self._maybe_start_bank_build(timing, cfg)
                 if self._ready_bank is not None:
                     bank, ready_key = self._ready_bank
                     self._ready_bank = None
                     self._scheduler.swap_voice_bank(bank, ready_key)
+                if self._scheduler.bank_key is not None:
+                    self._maybe_start_bank_build(timing, cfg)
 
                 pcm = await asyncio.to_thread(
                     self._scheduler.render_chunk_pcm16, chunk_frames, timing
@@ -199,6 +200,7 @@ class OverlayStreamSession:
             with suppress(asyncio.CancelledError):
                 await self._bank_task
         self._bank_task = None
+        self._ready_bank = None
 
     def _maybe_start_bank_build(self, timing: TrackTiming, cfg: SchedulerConfig) -> None:
         """Kick off background pre-rendering when track tempo or key changes."""
