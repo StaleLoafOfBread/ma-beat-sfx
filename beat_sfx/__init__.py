@@ -608,6 +608,12 @@ class BeatSfxProvider(MusicProvider):
         )
         await response.prepare(request)
 
+        # Close any stale session for this pack so rapid track skips never leave orphaned streams.
+        for prev in list(self._active_sessions):
+            if prev.pack_id == pack_id:
+                self._active_sessions.discard(prev)
+                await prev.close()
+
         session = OverlayStreamSession(
             pack=pack,
             config_provider=self._scheduler_config,
@@ -616,8 +622,10 @@ class BeatSfxProvider(MusicProvider):
         self._active_sessions.add(session)
         try:
             async for chunk in session.iter_wav_chunks():
+                if request.transport is None or request.transport.is_closing():
+                    break
                 await response.write(chunk)
-        except asyncio.CancelledError, ConnectionResetError, BrokenPipeError:
+        except asyncio.CancelledError, OSError:
             pass
         finally:
             self._active_sessions.discard(session)

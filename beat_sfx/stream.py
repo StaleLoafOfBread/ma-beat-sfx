@@ -181,6 +181,11 @@ class OverlayStreamSession:
         finally:
             await self.close()
 
+    @property
+    def pack_id(self) -> str:
+        """Return the sound pack ID served by this stream session."""
+        return self._pack.pack_id
+
     async def close(self) -> None:
         """Stop the session and cancel any background voice-bank pre-render task."""
         self._closed = True
