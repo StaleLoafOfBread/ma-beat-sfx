@@ -311,6 +311,8 @@ def _parse_layer(raw: Any, pack_dir: Path) -> LayerDef:
 
     subdivision = _parse_subdivision(raw.get("subdivision", 1))
     pattern = _parse_pattern(raw.get("pattern"))
+    if not any(step > 0.0 for step in pattern) and raw.get("engine") != ENGINE_NOISE_BED:
+        LOGGER.warning("Layer in %s has an all-zero pattern and will remain silent", pack_dir)
     pan = _parse_bounded_float(raw.get("pan", 0.0), "pan", MIN_PAN, MAX_PAN)
     gain = _parse_bounded_float(raw.get("gain", 1.0), "gain", MIN_GAIN, MAX_GAIN)
     key_sync = bool(raw.get("key_sync", False))
@@ -476,6 +478,7 @@ def _resolve_sample_list(raw_list: Any, pack_dir: Path) -> tuple[Path, ...]:
             raise ValueError(f"Sample path escapes pack directory: {entry!r}")
         if not target.is_file():
             raise ValueError(f"Sample file not found: {entry!r}")
+        _decode_wav_bytes(target.read_bytes())
         resolved.append(target)
     return tuple(resolved)
 

@@ -213,6 +213,59 @@ def test_empty_custom_packs_dir_logs_warning(
     assert any("no valid .json sound packs" in rec.message for rec in caplog.records)
 
 
+def test_corrupted_wav_sample_is_skipped_at_load_time(tmp_path: Path) -> None:
+    """A custom pack referencing a corrupted or non-WAV file is rejected safely on load."""
+    (tmp_path / "bad.wav").write_bytes(b"not a real wav file")
+    (tmp_path / "corrupt_pack.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "id": "corrupt_pack",
+                "name": "Corrupt Pack",
+                "bpm_bounds": {"min": 80, "max": 140},
+                "layers": [
+                    {
+                        "type": "sample",
+                        "subdivision": 1,
+                        "pattern": [1.0],
+                        "samples": {"accent": ["bad.wav"]},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    packs = load_packs(tmp_path)
+    assert "corrupt_pack" not in packs
+
+
+def test_all_zero_pattern_logs_warning(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A non-noise-bed layer with an all-zero pattern logs a warning."""
+    (tmp_path / "silent_pack.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "id": "silent_pack",
+                "name": "Silent Pack",
+                "bpm_bounds": {"min": 80, "max": 140},
+                "layers": [
+                    {
+                        "type": "synth",
+                        "engine": "sleigh_bells",
+                        "subdivision": 1,
+                        "pattern": [0.0, 0.0, 0.0, 0.0],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with caplog.at_level(logging.WARNING):
+        packs = load_packs(tmp_path)
+    assert "silent_pack" in packs
+    assert any("all-zero pattern" in rec.message for rec in caplog.records)
+
+
 def _write_sine_wav(path: Path, sample_rate: int, duration_sec: float) -> None:
     """Write a short mono 16-bit PCM sine wave fixture."""
     num_frames = round(sample_rate * duration_sec)
