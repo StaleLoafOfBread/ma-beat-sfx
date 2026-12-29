@@ -3,7 +3,7 @@
   "domain": "beat_sfx",
   "stage": "alpha",
   "name": "Beat SFX",
-  "description": "Add BPM-synced sleigh bells, sound effects, and key-matched synth layers to any song.",
+  "description": "Add BPM-synced sleigh bells, thunderstorm, and custom SFX overlays. Requires player Flow Mode and an Audio Analysis provider (or Default BPM).",
   "codeowners": ["@StaleLoafOfBread"],
   "provides": ["sound_effect"],
   "requirements": [],

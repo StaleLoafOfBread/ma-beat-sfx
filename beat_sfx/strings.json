@@ -1,7 +1,7 @@
 {
   "manifest": {
     "name": "Beat SFX",
-    "description": "Add BPM-synced sleigh bells, sound effects, and key-matched synth layers to any song."
+    "description": "Add BPM-synced sleigh bells, thunderstorm, and custom SFX overlays. Requires player Flow Mode and an Audio Analysis provider (or Default BPM)."
   },
   "config_entries": {
     "phase_offset_ms": {
@@ -38,7 +38,7 @@
     },
     "untracked_behavior": {
       "label": "Unanalyzed track behavior",
-      "description": "What to play when a track has no BPM or beat analysis data.",
+      "description": "What to play when a track has no BPM or beat analysis data. 'Stay silent' produces no audio until an Audio Analysis provider (such as Smart Fades) finishes analyzing the track.",
       "options": {
         "silent": "Stay silent",
         "default_bpm": "Use default BPM"
@@ -66,11 +66,11 @@
     "sound_effect": {
       "sleigh_bells": {
         "name": "BeatSFX: Sleigh Bells",
-        "description": "Warm, resonant sleigh bells on eighth notes with accented beats 1 and 3."
+        "description": "Warm, resonant sleigh bells on eighth notes with accented beats 1 and 3. Requires player Flow Mode and an Audio Analysis provider (or Default BPM)."
       },
       "thunderstorm": {
         "name": "BeatSFX: Thunderstorm",
-        "description": "Beat-synced raindrops, tin-roof pings, puddle splashes, and rolling thunderclaps on big moments."
+        "description": "Beat-synced raindrops, tin-roof pings, puddle splashes, and rolling thunderclaps on big moments. Requires player Flow Mode and an Audio Analysis provider (or Default BPM)."
       }
     }
   }
