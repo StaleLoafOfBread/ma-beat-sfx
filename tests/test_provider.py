@@ -304,7 +304,8 @@ async def test_idle_startup_grace_preserves_new_session(
     beat_sfx_prov._active_sessions.add(session)  # noqa: SLF001
     beat_sfx_prov._close_orphaned_sessions()  # noqa: SLF001
     assert session in beat_sfx_prov._active_sessions  # noqa: SLF001
-    assert not session._closed  # noqa: SLF001
+    initially_closed = session._closed  # noqa: SLF001
+    assert not initially_closed
 
     # 2. Once PLAYING is observed, the session is marked active and remains open.
     fake_queue.state = PlaybackState.PLAYING

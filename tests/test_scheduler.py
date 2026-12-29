@@ -302,7 +302,8 @@ def test_streaming_wav_header_gate_and_session() -> None:
         pace_realtime=False,
         chunk_duration_ms=50,
     )
-    assert not session.has_been_active
+    initially_active = session.has_been_active
+    assert not initially_active
 
     async def _collect_three() -> list[bytes]:
         gen = session.iter_wav_chunks()
