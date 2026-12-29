@@ -99,6 +99,19 @@ class GridEvent:
     bar_index: int = 0
 
 
+def pattern_step_index(event: GridEvent, pattern_len: int, steps_per_bar: int) -> int:
+    """
+    Map a grid event to its index in a layer pattern.
+
+    A pattern that spans a whole number of bars (longer than one bar) advances bar by bar,
+    so rare hits can recur every few bars. Shorter patterns repeat within each bar.
+    """
+    if pattern_len > steps_per_bar and pattern_len % steps_per_bar == 0:
+        step = event.step_in_bar % steps_per_bar
+        return (event.bar_index * steps_per_bar + step) % pattern_len
+    return event.step_in_bar % pattern_len
+
+
 @dataclass(frozen=True)
 class LayerBank:
     """Pre-rendered sample pool for one pack layer."""
@@ -212,6 +225,11 @@ class BeatGrid:
         self._beats = beats
         self._beats_per_bar = max(1, beats_per_bar)
         self._beat_in_bar, self._bar_indices = self._compute_beat_indices(beats, downbeats)
+
+    @property
+    def beats_per_bar(self) -> int:
+        """Return the number of beats per bar used to index multi-bar patterns."""
+        return self._beats_per_bar
 
     @classmethod
     def from_timing(
@@ -804,13 +822,14 @@ class PackScheduler:
         *,
         window_start: float,
         density_level: float,
+        steps_per_bar: int,
     ) -> None:
         """Compute dynamics, humanization, and enqueue one triggered hit event."""
         if event.time_sec <= self._last_triggered_sec[layer_idx] + 1e-6:
             return
         self._last_triggered_sec[layer_idx] = event.time_sec
 
-        step_idx = event.step_in_bar % len(layer.pattern)
+        step_idx = pattern_step_index(event, len(layer.pattern), steps_per_bar)
         base_accent = layer.pattern[step_idx]
         if base_accent <= 0.0:
             return
@@ -893,6 +912,7 @@ class PackScheduler:
                     event,
                     window_start=window_start,
                     density_level=density_level,
+                    steps_per_bar=grid.beats_per_bar * layer.subdivision,
                 )
 
     def _pick_hit_buffer(
