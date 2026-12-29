@@ -411,9 +411,15 @@ class BeatSfxProvider(MusicProvider):
             return
         if not self._queue_uses_provider(queue):
             return
+        if queue.state == PlaybackState.IDLE:
+            overlay_item = queue.options.audio_overlay_item_id
+            for session in list(self._active_sessions):
+                if overlay_item and session.pack_id == overlay_item:
+                    self._active_sessions.discard(session)
+                    self.mass.create_task(session.close())
+            return
         self._ensure_analysis_requested(queue.current_item)
-        if queue.next_item is not None:
-            self._ensure_analysis_requested(queue.next_item)
+        self._prefetch_queue_analysis(queue)
 
     def _queue_uses_provider(self, queue: PlayerQueue) -> bool:
         """Return ``True`` when ``queue`` has an overlay source belonging to this provider."""
