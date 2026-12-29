@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from music_assistant_models.enums import MediaType, ProviderTier, StreamType
+from music_assistant_models.enums import MediaType, ProviderTier, ProviderType, StreamType
 from music_assistant_models.media_items import SoundEffect
 
 from music_assistant.mass import MusicAssistant
@@ -59,9 +59,17 @@ async def test_sound_effects_and_http_stream(mass: MusicAssistant) -> None:
 
 
 async def test_warns_without_audio_analysis_provider(
-    mass: MusicAssistant, caplog: pytest.LogCaptureFixture
+    mass: MusicAssistant, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Provider logs a warning on startup when no Audio Analysis provider is loaded."""
+    orig_get_providers = mass.get_providers
+
+    def _no_analysis(provider_type: ProviderType | None = None, *args: Any, **kwargs: Any) -> Any:
+        if provider_type == ProviderType.AUDIO_ANALYSIS:
+            return []
+        return orig_get_providers(provider_type, *args, **kwargs)
+
+    monkeypatch.setattr(mass, "get_providers", _no_analysis)
     with caplog.at_level(logging.WARNING):
         step = await mass.config.setup_provider(DOMAIN)
     assert step.result is not None
