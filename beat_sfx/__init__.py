@@ -412,7 +412,7 @@ class BeatSfxProvider(MusicProvider):
         if not self._queue_uses_provider(queue):
             return
         if queue.state == PlaybackState.IDLE:
-            overlay_item = queue.options.audio_overlay_item_id
+            overlay_item = queue.overlay_source.item_id if queue.overlay_source else None
             for session in list(self._active_sessions):
                 if overlay_item and session.pack_id == overlay_item:
                     self._active_sessions.discard(session)
