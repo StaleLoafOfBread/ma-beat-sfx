@@ -4,6 +4,14 @@ A [Music Assistant](https://music-assistant.io) community provider that generate
 BPM-synced (and optionally key-matched) rhythmic audio overlays locally using pure NumPy
 synthesis and optional user-supplied `.wav` sample packs.
 
+## Prerequisites
+
+- **Audio Analysis provider (e.g., Smart Fades)** enabled in Music Assistant for beat, downbeat,
+  tempo, key, and energy sync (otherwise Beat SFX stays silent unless `untracked_behavior` is set
+  to `default_bpm`).
+- **Continuous Stream (Flow Mode)** enabled on the target player so Music Assistant's queue
+  overlay mixer can blend Beat SFX into normal playback.
+
 ## Built-in Sound Packs
 
 | ID | Name | Description |

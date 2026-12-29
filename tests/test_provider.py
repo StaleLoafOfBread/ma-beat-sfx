@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import logging
+from typing import TYPE_CHECKING
+
 from music_assistant_models.enums import MediaType, ProviderTier, StreamType
 from music_assistant_models.media_items import SoundEffect
 
 from music_assistant.mass import MusicAssistant
 from music_assistant.models.music_provider import MusicProvider
 from tests import DOMAIN
+
+if TYPE_CHECKING:
+    import pytest
 
 EXPECTED_PACKS = {
     "sleigh_bells",
@@ -49,4 +55,17 @@ async def test_sound_effects_and_http_stream(mass: MusicAssistant) -> None:
         pcm_chunk = await response.content.readany()
         assert len(pcm_chunk) > 0
 
+    await provider.unload()
+
+
+async def test_warns_without_audio_analysis_provider(
+    mass: MusicAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Provider logs a warning on startup when no Audio Analysis provider is loaded."""
+    with caplog.at_level(logging.WARNING):
+        step = await mass.config.setup_provider(DOMAIN)
+    assert step.result is not None
+    provider = mass.get_provider(step.result["instance_id"])
+    assert isinstance(provider, MusicProvider)
+    assert any("Audio Analysis provider" in rec.message for rec in caplog.records)
     await provider.unload()

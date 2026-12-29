@@ -27,6 +27,7 @@ from music_assistant_models.enums import (
     MediaType,
     PlaybackState,
     ProviderFeature,
+    ProviderType,
     StreamType,
 )
 from music_assistant_models.errors import MediaNotFoundError
@@ -125,6 +126,7 @@ class BeatSfxProvider(MusicProvider):
     _prefetch_tasks: dict[str, asyncio.Task[None]]
     _unregister_handles: list[Callable[[], None]]
     _active_sessions: set[OverlayStreamSession]
+    _warned_flow_mode_queues: set[str]
 
     @property
     def is_streaming_provider(self) -> bool:
@@ -236,10 +238,17 @@ class BeatSfxProvider(MusicProvider):
         self._prefetch_tasks = {}
         self._unregister_handles = []
         self._active_sessions = set()
+        self._warned_flow_mode_queues = set()
 
     async def loaded_in_mass(self) -> None:
         """Subscribe to queue events and register live WAV stream routes."""
         await super().loaded_in_mass()
+        if not self.mass.get_providers(ProviderType.AUDIO_ANALYSIS):
+            self.logger.warning(
+                "No Audio Analysis provider (such as Smart Fades) is enabled. "
+                "Beat, tempo, and key sync require audio analysis; enable an Audio Analysis "
+                "provider or set 'untracked_behavior' to 'default_bpm'."
+            )
         self._unregister_handles.append(
             self.mass.subscribe(
                 self._on_queue_event,
@@ -290,6 +299,7 @@ class BeatSfxProvider(MusicProvider):
         self._unregister_handles.clear()
         self._analysis_cache.clear()
         self._analysis_retry_after.clear()
+        self._warned_flow_mode_queues.clear()
         await super().unload(is_removed)
 
     async def get_sound_effect(self, prov_sound_effect_id: str) -> SoundEffect:
@@ -418,6 +428,19 @@ class BeatSfxProvider(MusicProvider):
                 self._active_sessions.discard(session)
                 self.mass.create_task(session.close())
 
+    def _check_queue_prerequisites(self, queue: PlayerQueue) -> None:
+        """Log a one-time warning per queue when Continuous Stream (Flow Mode) is disabled."""
+        if queue.queue_id in self._warned_flow_mode_queues:
+            return
+        if getattr(queue, "flow_mode", True) is False:
+            self._warned_flow_mode_queues.add(queue.queue_id)
+            self.logger.warning(
+                "Queue %s (%s) has Continuous Stream (Flow Mode) disabled. "
+                "Enable Flow Mode on this player for Beat SFX audio overlays to mix properly.",
+                queue.queue_id,
+                queue.display_name,
+            )
+
     def _on_queue_event(self, event: MassEvent) -> None:
         """Prefetch audio analysis whenever a queue switches to a new track."""
         if self._active_sessions:
@@ -430,6 +453,7 @@ class BeatSfxProvider(MusicProvider):
             return
         if queue.state == PlaybackState.IDLE or not self._queue_uses_provider(queue):
             return
+        self._check_queue_prerequisites(queue)
         self._ensure_analysis_requested(queue.current_item)
         self._prefetch_queue_analysis(queue)
 
@@ -605,6 +629,7 @@ class BeatSfxProvider(MusicProvider):
         queue = self._find_matching_queue(pack_id)
         if queue is None or queue.current_item is None:
             return TrackTiming(track_key="", is_playing=False)
+        self._check_queue_prerequisites(queue)
 
         item = queue.current_item
         playback_speed = float(queue.playback_speed or 1.0)
