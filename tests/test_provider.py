@@ -17,7 +17,6 @@ from music_assistant_models.enums import (
 )
 from music_assistant_models.media_items import AudioFormat, SoundEffect
 
-from beat_sfx import BeatSfxProvider
 from music_assistant.mass import MusicAssistant
 from music_assistant.models.music_provider import MusicProvider
 from tests import DOMAIN
@@ -96,10 +95,12 @@ async def test_analysis_retries_continue_and_preanalyze_caches_result(
     step = await mass.config.setup_provider(DOMAIN)
     assert step.result is not None
     provider = mass.get_provider(step.result["instance_id"])
-    assert isinstance(provider, BeatSfxProvider)
+    assert isinstance(provider, MusicProvider)
+    beat_sfx_prov: Any = provider
+
     # 1. Verify retry_after at >= ANALYSIS_MAX_RETRIES still re-polls once expired.
     cache_key = "fake_prov:track_1"
-    provider._analysis_retry_after[cache_key] = (time.monotonic() - 1.0, 20)  # noqa: SLF001
+    beat_sfx_prov._analysis_retry_after[cache_key] = (time.monotonic() - 1.0, 20)  # noqa: SLF001
     calls: list[str] = []
 
     async def _fake_get_analysis(item_id: str, prov: str, **_kwargs: Any) -> Any:
@@ -113,10 +114,10 @@ async def test_analysis_retries_continue_and_preanalyze_caches_result(
         ),
         media_item=None,
     )
-    provider._ensure_analysis_requested(fake_item)  # type: ignore[arg-type]  # noqa: SLF001
-    await asyncio.gather(*list(provider._analysis_tasks))  # noqa: SLF001
+    beat_sfx_prov._ensure_analysis_requested(fake_item)  # noqa: SLF001
+    await asyncio.gather(*list(beat_sfx_prov._analysis_tasks))  # noqa: SLF001
     assert calls == [cache_key]
-    assert cache_key not in provider._analysis_retry_after  # noqa: SLF001
+    assert cache_key not in beat_sfx_prov._analysis_retry_after  # noqa: SLF001
 
     # 2. Verify _preanalyze_track streams start -> process -> finalize and caches beats.
     events: list[str] = []
@@ -169,9 +170,9 @@ async def test_analysis_retries_continue_and_preanalyze_caches_result(
     )
     monkeypatch.setattr(mass.streams.audio, "get_media_stream", _fake_media_stream)
 
-    await provider._preanalyze_track("track_2", "fake_music", "fake_music:track_2")  # noqa: SLF001
+    await beat_sfx_prov._preanalyze_track("track_2", "fake_music", "fake_music:track_2")  # noqa: SLF001
     assert events == ["start", "chunk", "finalize"]
-    cached = provider._analysis_cache["fake_music:track_2"]  # noqa: SLF001
+    cached = beat_sfx_prov._analysis_cache["fake_music:track_2"]  # noqa: SLF001
     assert cached is not None
     assert cached.beats == [0.5, 1.0]
 
