@@ -127,6 +127,7 @@ class BeatSfxProvider(MusicProvider):
     _unregister_handles: list[Callable[[], None]]
     _active_sessions: set[OverlayStreamSession]
     _warned_flow_mode_queues: set[str]
+    _warned_multi_queue_packs: set[str]
 
     @property
     def is_streaming_provider(self) -> bool:
@@ -239,6 +240,7 @@ class BeatSfxProvider(MusicProvider):
         self._unregister_handles = []
         self._active_sessions = set()
         self._warned_flow_mode_queues = set()
+        self._warned_multi_queue_packs = set()
 
     async def loaded_in_mass(self) -> None:
         """Subscribe to queue events and register live WAV stream routes."""
@@ -300,6 +302,7 @@ class BeatSfxProvider(MusicProvider):
         self._analysis_cache.clear()
         self._analysis_retry_after.clear()
         self._warned_flow_mode_queues.clear()
+        self._warned_multi_queue_packs.clear()
         await super().unload(is_removed)
 
     async def get_sound_effect(self, prov_sound_effect_id: str) -> SoundEffect:
@@ -526,6 +529,14 @@ class BeatSfxProvider(MusicProvider):
                     time.monotonic() + ANALYSIS_RETRY_INTERVAL_SEC,
                     attempts,
                 )
+                if attempts == ANALYSIS_MAX_RETRIES:
+                    self.logger.warning(
+                        "Beat analysis for %s remained unavailable after %d attempts. "
+                        "Ensure an Audio Analysis provider is enabled or set "
+                        "'untracked_behavior' to 'default_bpm'.",
+                        cache_key,
+                        ANALYSIS_MAX_RETRIES,
+                    )
         except Exception:
             self.logger.debug("Audio analysis lookup failed for %s", cache_key, exc_info=True)
             self._analysis_cache[cache_key] = None
@@ -534,11 +545,20 @@ class BeatSfxProvider(MusicProvider):
                 time.monotonic() + ANALYSIS_RETRY_INTERVAL_SEC,
                 attempts,
             )
+            if attempts == ANALYSIS_MAX_RETRIES:
+                self.logger.warning(
+                    "Beat analysis for %s remained unavailable after %d attempts. "
+                    "Ensure an Audio Analysis provider is enabled or set "
+                    "'untracked_behavior' to 'default_bpm'.",
+                    cache_key,
+                    ANALYSIS_MAX_RETRIES,
+                )
         finally:
             self._analysis_inflight.discard(cache_key)
 
     def _find_matching_queue(self, pack_id: str) -> PlayerQueue | None:
         """Find the active queue whose overlay selects ``pack_id`` (preferring playing queues)."""
+        playing_matches: list[PlayerQueue] = []
         fallback: PlayerQueue | None = None
         for queue in self.mass.player_queues.all():
             if not queue.overlay_enabled or queue.overlay_source is None:
@@ -548,10 +568,19 @@ class BeatSfxProvider(MusicProvider):
             if queue.overlay_source.item_id != pack_id:
                 continue
             if queue.state == PlaybackState.PLAYING:
-                return queue
-            if fallback is None:
+                playing_matches.append(queue)
+            elif fallback is None:
                 fallback = queue
-        return fallback
+        if len(playing_matches) > 1 and pack_id not in self._warned_multi_queue_packs:
+            self._warned_multi_queue_packs.add(pack_id)
+            names = ", ".join(q.display_name for q in playing_matches)
+            self.logger.warning(
+                "Multiple playing queues (%s) selected pack %r. Music Assistant overlays "
+                "bind one active stream per pack, so select distinct packs per player.",
+                names,
+                pack_id,
+            )
+        return playing_matches[0] if playing_matches else fallback
 
     def _prefetch_queue_analysis(self, queue: PlayerQueue) -> None:
         """Prefetch audio analysis according to the ``analysis_prefetch`` setting."""

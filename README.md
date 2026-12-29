@@ -11,6 +11,8 @@ synthesis and optional user-supplied `.wav` sample packs.
   to `default_bpm`).
 - **Continuous Stream (Flow Mode)** enabled on the target player so Music Assistant's queue
   overlay mixer can blend Beat SFX into normal playback.
+- **Radio / non-track streams** do not receive beat analysis; set `untracked_behavior` to
+  `default_bpm` if you want Beat SFX to play on radio or podcast streams.
 
 ## Built-in Sound Packs
 

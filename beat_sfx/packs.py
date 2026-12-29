@@ -123,6 +123,7 @@ def load_packs(custom_packs_dir: str | Path | None = None) -> dict[str, PackDefi
         LOGGER.warning("Custom packs directory does not exist: %s", custom_dir)
         return packs
 
+    loaded_custom = 0
     for json_path in sorted(custom_dir.rglob("*.json")):
         try:
             pack = load_pack_file(json_path, is_custom=True)
@@ -153,6 +154,10 @@ def load_packs(custom_packs_dir: str | Path | None = None) -> dict[str, PackDefi
                 is_custom=True,
             )
         packs[pack.pack_id] = pack
+        loaded_custom += 1
+
+    if loaded_custom == 0:
+        LOGGER.warning("Custom packs directory %s contains no valid .json sound packs", custom_dir)
 
     return packs
 

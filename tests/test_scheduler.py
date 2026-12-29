@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import struct
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -549,3 +550,30 @@ def test_stream_session_avoids_duplicate_voice_bank_builds(
 
     asyncio.run(_run())
     assert calls == [(120.0, "sync"), (100.0, "async")]
+
+
+def test_all_key_synced_pack_warns_when_key_sync_disabled(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Building a voice bank with zero playable layers logs a warning."""
+    pack = PackDefinition(
+        pack_id="key_only",
+        name="Key Only",
+        description="",
+        bpm_bounds=BpmBounds(min_bpm=60.0, max_bpm=180.0),
+        humanize_ms=0.0,
+        layers=(
+            LayerDef(
+                layer_type="synth",
+                engine="osc_adsr",
+                key_sync=True,
+                subdivision=1,
+                pattern=(1.0,),
+                notes=("1",),
+            ),
+        ),
+        source_dir=Path(),
+    )
+    with caplog.at_level(logging.WARNING):
+        build_voice_bank(pack, SAMPLE_RATE, 120.0, None, (False, np.random.default_rng(1)))
+    assert any("no playable layers" in rec.message for rec in caplog.records)

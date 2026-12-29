@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import struct
 import wave
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from beat_sfx.packs import _decode_wav_bytes, load_packs, load_wav_sample
+
+if TYPE_CHECKING:
+    import pytest
 
 EXPECTED_BUILTIN_PACKS = {
     "sleigh_bells",
@@ -197,6 +202,15 @@ def test_wav_round_trip_and_resample(tmp_path: Path) -> None:
     assert buf.samples.shape == (4800, 1)
     assert np.all(np.isfinite(buf.samples))
     assert float(np.max(np.abs(buf.samples))) > 0.3
+
+
+def test_empty_custom_packs_dir_logs_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Configuring an empty custom packs directory logs a warning."""
+    with caplog.at_level(logging.WARNING):
+        load_packs(tmp_path)
+    assert any("no valid .json sound packs" in rec.message for rec in caplog.records)
 
 
 def _write_sine_wav(path: Path, sample_rate: int, duration_sec: float) -> None:

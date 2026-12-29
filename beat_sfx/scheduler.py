@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from bisect import bisect_right
 from dataclasses import dataclass, field
@@ -491,6 +492,20 @@ def build_voice_bank(
         )
         for layer in pack.layers
     )
+    has_playable = any(
+        layer.engine == ENGINE_NOISE_BED
+        or bank.accent_pool
+        or bank.normal_pool
+        or bank.step_buffers
+        for layer, bank in zip(pack.layers, layer_banks, strict=True)
+    )
+    if pack.layers and not has_playable:
+        logging.getLogger(__name__).warning(
+            "Pack %r has no playable layers (enable_key_sync=%s, musical_key=%s)",
+            pack.pack_id,
+            enable_key_sync,
+            musical_key,
+        )
     return VoiceBank(layers=layer_banks, sample_rate=sample_rate, effective_bpm=effective_bpm)
 
 
