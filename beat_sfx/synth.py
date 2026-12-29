@@ -687,6 +687,23 @@ def render_osc_adsr(
         osc = np.where(phase < 0.5, 1.0, -1.0)
     elif waveform == "saw":
         osc = 2.0 * phase - 1.0
+    elif waveform == "theremin":
+        # Gliding contour ratios derived from a classic spooky theremin phrase + vibrato.
+        frac = np.linspace(0.0, 1.0, total_n, dtype=np.float64)
+        knots_t = (0.0, 0.10, 0.22, 0.35, 0.48, 0.62, 0.78, 0.90, 1.0)
+        knots_r = (0.72, 1.18, 0.76, 1.06, 1.09, 0.85, 1.24, 1.06, 0.75)
+        contour = np.interp(frac, knots_t, knots_r)
+        vib_rate = float(cfg.get("vibrato_hz", 5.6))
+        vib_depth = float(cfg.get("vibrato_depth", 0.028))
+        vib_env = np.clip(t / 0.15, 0.0, 1.0)
+        vibrato = 1.0 + vib_depth * vib_env * np.sin(_TWO_PI * vib_rate * t)
+        inst_phase = np.cumsum((freq * contour * vibrato) / float(sample_rate))
+        raw = (
+            0.82 * np.sin(_TWO_PI * inst_phase)
+            + 0.14 * np.sin(_TWO_PI * 2.0 * inst_phase)
+            + 0.04 * np.sin(_TWO_PI * 3.0 * inst_phase)
+        )
+        osc = np.tanh(raw * 1.15)
     else:
         raise ValueError(f"Unsupported osc_adsr waveform: {waveform!r}")
 
