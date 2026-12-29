@@ -32,11 +32,14 @@ from .const import (
     DEFAULT_OSC_HOLD_MS,
     DEFAULT_OSC_RELEASE_MS,
     DEFAULT_OSC_SUSTAIN,
+    DEFAULT_RAIN_PULSE_DURATION_MS,
     DEFAULT_SLEIGH_BRIGHTNESS,
     DEFAULT_SLEIGH_POOL_SIZE,
     DEFAULT_SLEIGH_PRE_SHAKE_MS,
     DEFAULT_SLEIGH_SHAKE_MS,
     DEFAULT_SLEIGH_TAIL_MS,
+    DEFAULT_THUNDER_CRACK_MS,
+    DEFAULT_THUNDER_DURATION_MS,
     DRUM_CLAP_BURST_DECAY_MS,
     DRUM_CLAP_BURST_OFFSETS_MS,
     DRUM_CLAP_TAIL_DECAY_MS,
@@ -818,3 +821,304 @@ class NoiseBedGenerator:
             out[i] = state * 2.2
         self._brown_state = state
         return out
+
+
+def _pan_add(
+    left: NDArray[np.float64],
+    right: NDArray[np.float64],
+    start: int,
+    burst: NDArray[np.float64],
+    pan: float,
+) -> None:
+    """Mix a mono burst into stereo channels at ``start`` using equal-power pan."""
+    angle = (pan + 1.0) * (math.pi * 0.25)
+    end = start + burst.size
+    left[start:end] += burst * math.cos(angle)
+    right[start:end] += burst * math.sin(angle)
+
+
+def _add_rain_textures(
+    left: NDArray[np.float64],
+    right: NDArray[np.float64],
+    sample_rate: int,
+    drop_weight: NDArray[np.float64],
+    *,
+    rng: np.random.Generator,
+) -> None:
+    """Layer crisp, midrange-clean raindrops, crystal pings, and water blips."""
+    num_samples = left.size
+    sr_f = float(sample_rate)
+    # Bias droplet offsets slightly toward the beat onset so each hit snaps rhythmically.
+    onset_span = max(1, int(num_samples * 0.72))
+
+    # 1. Sparkling high-end raindrops (6-14 drops, 2.8-8.8 kHz, 1.2-4.0 ms).
+    for _ in range(int(rng.integers(6, 15))):
+        drop_len = min(
+            num_samples, max(8, _ms_to_samples(float(rng.uniform(1.2, 4.0)), sample_rate))
+        )
+        max_start = max(1, min(onset_span, num_samples - drop_len + 1))
+        start = int(rng.integers(0, max_start))
+        drop_lo = float(rng.uniform(2800.0, 5600.0))
+        drop_hi = float(rng.uniform(drop_lo + 1000.0, min(8800.0, sr_f * 0.46)))
+        drop_noise = _bandpass_noise(drop_len, sample_rate, drop_lo, drop_hi, rng).astype(
+            np.float64
+        )
+        t = np.arange(drop_len, dtype=np.float64) / sr_f
+        env = np.exp(-t / max(0.0004, (drop_len / sr_f) * 0.36))
+        burst = (
+            drop_noise
+            * env
+            * drop_weight[start : start + drop_len]
+            * float(rng.uniform(0.18, 0.56))
+        )
+        _pan_add(left, right, start, burst, float(rng.uniform(-0.85, 0.85)))
+
+    # 2. Delicate crystal/tin raindrop pings (2-4 crisp tones at 2200-4800 Hz, 10-22 ms).
+    for _ in range(int(rng.integers(2, 5))):
+        ping_ms = float(rng.uniform(10.0, 22.0))
+        ping_len = min(num_samples, max(16, _ms_to_samples(ping_ms, sample_rate)))
+        max_start = max(1, min(onset_span, num_samples - ping_len + 1))
+        start = int(rng.integers(0, max_start))
+        t = np.arange(ping_len, dtype=np.float64) / sr_f
+        f0 = float(rng.uniform(2200.0, 4800.0))
+        tone = np.sin(_TWO_PI * f0 * t) + 0.30 * np.sin(_TWO_PI * f0 * 1.47 * t)
+        env = np.exp(-t / max(0.0025, (ping_ms * 0.30) / MS_PER_SECOND))
+        env[: min(ping_len, 8)] *= np.linspace(0.0, 1.0, min(ping_len, 8), endpoint=False)
+        burst = tone * env * drop_weight[start : start + ping_len] * float(rng.uniform(0.14, 0.32))
+        _pan_add(left, right, start, burst, float(rng.uniform(-0.85, 0.85)))
+
+    # 3. Clean bright water droplet blips (1-2 rising Minnaert plops, 900-1600 Hz -> 1.75x).
+    for _ in range(int(rng.integers(1, 3))):
+        plop_ms = float(rng.uniform(12.0, 22.0))
+        plop_len = min(num_samples, max(20, _ms_to_samples(plop_ms, sample_rate)))
+        max_start = max(1, min(onset_span, num_samples - plop_len + 1))
+        start = int(rng.integers(0, max_start))
+        t = np.arange(plop_len, dtype=np.float64) / sr_f
+        f0 = float(rng.uniform(900.0, 1600.0))
+        freq_curve = np.linspace(f0, f0 * 1.75, plop_len, dtype=np.float64)
+        phase = np.cumsum(freq_curve / sr_f)
+        plop = np.sin(_TWO_PI * phase) * np.exp(-t / max(0.003, (plop_ms * 0.34) / MS_PER_SECOND))
+        plop[: min(plop_len, 8)] *= np.linspace(0.0, 1.0, min(plop_len, 8), endpoint=False)
+        burst = plop * drop_weight[start : start + plop_len] * float(rng.uniform(0.12, 0.26))
+        _pan_add(left, right, start, burst, float(rng.uniform(-0.85, 0.85)))
+
+
+def render_rain_pulse(
+    sample_rate: int,
+    accent: float = 1.0,
+    params: dict[str, Any] | None = None,
+    rng: np.random.Generator | None = None,
+) -> RenderBuffer:
+    """
+    Synthesize a crisp, midrange-clean beat-synced raindrop sparkle burst.
+
+    :param sample_rate: Target sample rate in Hz.
+    :param accent: Hit intensity from ``0.0`` to ``1.0``.
+    :param params: Optional dict supporting ``duration_ms``, ``low_hz``, and ``high_hz``.
+    :param rng: Optional NumPy random generator for deterministic output.
+    """
+    cfg = params or {}
+    gen = rng if rng is not None else np.random.default_rng()
+    level = _clamp(accent, MIN_ACCENT, MAX_ACCENT)
+    duration_ms = float(cfg.get("duration_ms", DEFAULT_RAIN_PULSE_DURATION_MS)) * float(
+        gen.uniform(0.88, 1.12)
+    )
+    low_hz = float(cfg.get("low_hz", 2600.0)) * float(gen.uniform(0.90, 1.10))
+    high_hz = float(cfg.get("high_hz", 9500.0)) * float(gen.uniform(0.92, 1.08))
+    num_samples = max(1, _ms_to_samples(duration_ms, sample_rate))
+
+    # Light high-passed air shimmer with a sharp transient onset and tight decay.
+    noise_l = _bandpass_noise(num_samples, sample_rate, low_hz, high_hz, gen).astype(np.float64)
+    noise_r = _bandpass_noise(num_samples, sample_rate, low_hz, high_hz, gen).astype(np.float64)
+    attack_len = min(num_samples, max(1, _ms_to_samples(12.0, sample_rate)))
+    t = np.arange(num_samples, dtype=np.float64) / float(sample_rate)
+    decay_sec = max(0.015, (duration_ms * 0.34) / MS_PER_SECOND)
+    env = np.exp(-t / decay_sec)
+    env[:attack_len] *= np.linspace(0.0, 1.0, attack_len, endpoint=False)
+    fade_len = min(num_samples // 4, max(8, _ms_to_samples(8.0, sample_rate)))
+    env[-fade_len:] *= np.linspace(1.0, 0.0, fade_len, endpoint=True)
+    left = noise_l * env * 0.18
+    right = noise_r * env * 0.18
+
+    _add_rain_textures(left, right, sample_rate, 0.35 + 0.65 * env, rng=gen)
+
+    stereo = np.stack((left, right), axis=1)
+    target_peak = NORMALIZATION_CEILING * (0.34 + 0.56 * level)
+    return RenderBuffer(
+        samples=_normalize(stereo.astype(np.float32), target_peak),
+        sample_rate=sample_rate,
+        anchor_offset_samples=attack_len,
+    )
+
+
+def _add_thunder_segment(  # noqa: PLR0913
+    out: NDArray[np.float64],
+    sample_rate: int,
+    timing: tuple[float, float, float, float],
+    band_hz: tuple[float, float],
+    gain: float,
+    *,
+    rng: np.random.Generator,
+) -> None:
+    """Add one filtered noise burst/swell into a mono thunder channel."""
+    start_sec, dur_sec, attack_sec, decay_sec = timing
+    total_n = out.size
+    start_i = max(0, round(start_sec * sample_rate))
+    seg_n = min(total_n - start_i, max(16, round(dur_sec * sample_rate)))
+    if seg_n <= 0 or start_i >= total_n:
+        return
+    lo_hz, hi_hz = band_hz
+    noise = _bandpass_noise(seg_n, sample_rate, lo_hz, hi_hz, rng).astype(np.float64)
+    t = np.arange(seg_n, dtype=np.float64) / float(sample_rate)
+    atk_n = min(seg_n, max(1, round(attack_sec * sample_rate)))
+    env = np.exp(-t / max(0.005, decay_sec))
+    env[:atk_n] *= np.linspace(0.0, 1.0, atk_n, endpoint=False)
+    fade_n = min(seg_n // 3, max(16, _ms_to_samples(35.0, sample_rate)))
+    env[-fade_n:] *= np.linspace(1.0, 0.0, fade_n, endpoint=True)
+    out[start_i : start_i + seg_n] += noise * env * gain
+
+
+def _render_thunder_layers(  # noqa: PLR0913
+    left: NDArray[np.float64],
+    right: NDArray[np.float64],
+    sample_rate: int,
+    duration_sec: float,
+    crack_sec: float,
+    *,
+    rng: np.random.Generator,
+) -> None:
+    """Populate stereo thunder channels with jagged cracks, boom, and rolling echoes."""
+    # Stage 1: jagged multi-burst lightning crack (0-380 ms) with wide L/R offset.
+    num_cracks = int(rng.integers(3, 6))
+    crack_offsets = [0.0, float(rng.uniform(0.030, 0.065)), float(rng.uniform(0.085, 0.150))]
+    crack_offsets.extend(
+        float(rng.uniform(0.160 + (i - 3) * 0.045, 0.260 + (i - 3) * 0.055))
+        for i in range(3, num_cracks)
+    )
+    for idx, base_off in enumerate(crack_offsets[:num_cracks]):
+        lr_shift = float(rng.uniform(0.003, 0.010)) * (1.0 if idx % 2 == 0 else -1.0)
+        burst_gain = 0.55 if idx == 0 else float(rng.uniform(0.28, 0.48))
+        burst_dur = min(0.38, crack_sec * float(rng.uniform(0.8, 1.35)))
+        burst_decay = max(0.025, burst_dur * 0.42)
+        _add_thunder_segment(
+            left,
+            sample_rate,
+            (max(0.0, base_off + min(0.0, lr_shift)), burst_dur, 0.003, burst_decay),
+            (1400.0, 6500.0),
+            burst_gain,
+            rng=rng,
+        )
+        _add_thunder_segment(
+            right,
+            sample_rate,
+            (max(0.0, base_off + max(0.0, lr_shift)), burst_dur, 0.003, burst_decay),
+            (1400.0, 6500.0),
+            burst_gain * float(rng.uniform(0.88, 1.12)),
+            rng=rng,
+        )
+
+    # Stage 2a: mono-centered sub-bass drop impact (68 -> 30 Hz) for chest punch.
+    sub_start = max(0, round(0.008 * sample_rate))
+    sub_len = min(left.size - sub_start, max(32, round(0.90 * sample_rate)))
+    if sub_len > 0:
+        sr_f = float(sample_rate)
+        sub_t = np.arange(sub_len, dtype=np.float64) / sr_f
+        freq_env = 30.0 + 38.0 * np.exp(-sub_t / 0.22)
+        sub_phase = np.cumsum(freq_env / sr_f)
+        sub_env = np.exp(-sub_t / 0.38)
+        sub_atk = min(sub_len, max(1, round(0.022 * sample_rate)))
+        sub_env[:sub_atk] *= np.linspace(0.0, 1.0, sub_atk, endpoint=False)
+        sub_hit = np.sin(_TWO_PI * sub_phase) * sub_env * 0.45
+        left[sub_start : sub_start + sub_len] += sub_hit
+        right[sub_start : sub_start + sub_len] += sub_hit
+
+    # Stage 2b: deepened shockwave boom (24-110 Hz) + sustained sub-floor bed (20-65 Hz).
+    _add_thunder_segment(
+        left, sample_rate, (0.010, 1.65, 0.045, 0.62), (24.0, 110.0), 1.25, rng=rng
+    )
+    _add_thunder_segment(
+        right, sample_rate, (0.018, 1.65, 0.045, 0.62), (24.0, 110.0), 1.25, rng=rng
+    )
+    floor_dur = max(1.0, duration_sec * 0.85)
+    floor_decay = max(0.4, duration_sec * 0.42)
+    _add_thunder_segment(
+        left, sample_rate, (0.04, floor_dur, 0.12, floor_decay), (20.0, 65.0), 0.45, rng=rng
+    )
+    _add_thunder_segment(
+        right, sample_rate, (0.055, floor_dur, 0.12, floor_decay), (20.0, 65.0), 0.45, rng=rng
+    )
+
+    # Stage 3: organic rolling distance echoes with progressively lower cutoffs.
+    num_echoes = int(rng.integers(5, 9))
+    echo_times = np.sort(rng.uniform(0.35, max(0.45, duration_sec * 0.75), size=num_echoes))
+    for i, start_sec in enumerate(echo_times):
+        prog = float(i) / max(1.0, float(num_echoes - 1))
+        band = (22.0, 130.0) if prog < 0.34 else ((22.0, 95.0) if prog < 0.68 else (20.0, 75.0))
+        echo_dur = float(rng.uniform(0.75, 1.45))
+        echo_atk = float(rng.uniform(0.09, 0.22))
+        echo_gain = (0.78 - 0.38 * prog) * float(rng.uniform(0.78, 1.15))
+        _add_thunder_segment(
+            left,
+            sample_rate,
+            (float(start_sec) + float(rng.uniform(0.0, 0.09)), echo_dur, echo_atk, echo_dur * 0.48),
+            band,
+            echo_gain,
+            rng=rng,
+        )
+        _add_thunder_segment(
+            right,
+            sample_rate,
+            (float(start_sec) + float(rng.uniform(0.0, 0.09)), echo_dur, echo_atk, echo_dur * 0.48),
+            band,
+            echo_gain,
+            rng=rng,
+        )
+
+
+def render_thunder(
+    sample_rate: int,
+    accent: float = 1.0,
+    params: dict[str, Any] | None = None,
+    rng: np.random.Generator | None = None,
+) -> RenderBuffer:
+    """
+    Synthesize a wide stereo thunderclap using a 3-stage physical model.
+
+    Stages: jagged multi-burst lightning crack, punchy shockwave boom, and organic
+    rolling distance echoes with progressively lower cutoffs.
+
+    :param sample_rate: Target sample rate in Hz.
+    :param accent: Hit intensity from ``0.0`` to ``1.0``.
+    :param params: Optional dict supporting ``duration_ms`` and ``crack_ms``.
+    :param rng: Optional NumPy random generator for deterministic output.
+    """
+    cfg = params or {}
+    gen = rng if rng is not None else np.random.default_rng()
+    level = _clamp(accent, MIN_ACCENT, MAX_ACCENT)
+    duration_ms = float(cfg.get("duration_ms", DEFAULT_THUNDER_DURATION_MS)) * float(
+        gen.uniform(0.94, 1.10)
+    )
+    crack_ms = float(cfg.get("crack_ms", DEFAULT_THUNDER_CRACK_MS)) * float(gen.uniform(0.85, 1.15))
+    num_samples = max(1, _ms_to_samples(duration_ms, sample_rate))
+
+    left = np.zeros(num_samples, dtype=np.float64)
+    right = np.zeros(num_samples, dtype=np.float64)
+    _render_thunder_layers(
+        left,
+        right,
+        sample_rate,
+        max(1.0, duration_ms / MS_PER_SECOND),
+        max(0.04, crack_ms / MS_PER_SECOND),
+        rng=gen,
+    )
+
+    stereo = np.tanh(np.stack((left, right), axis=1) * 1.35)
+    fade_len = min(num_samples // 4, max(32, _ms_to_samples(150.0, sample_rate)))
+    stereo[-fade_len:] *= np.linspace(1.0, 0.0, fade_len, endpoint=True)[:, np.newaxis]
+
+    target_peak = NORMALIZATION_CEILING * (0.45 + 0.55 * level)
+    return RenderBuffer(
+        samples=_normalize(stereo.astype(np.float32), target_peak),
+        sample_rate=sample_rate,
+        anchor_offset_samples=max(1, _ms_to_samples(4.0, sample_rate)),
+    )

@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "thunderstorm",
+  "name": "Thunderstorm",
+  "description": "Beat-synced raindrops, tin-roof pings, puddle splashes, and rolling thunderclaps on big moments.",
+  "bpm_bounds": { "min": 60, "max": 160 },
+  "humanize_ms": 5,
+  "layers": [
+    {
+      "type": "synth",
+      "engine": "rain_pulse",
+      "subdivision": 2,
+      "pattern": [1.0, 0.36, 0.82, 0.36, 0.94, 0.36, 0.82, 0.36],
+      "pan": 0.0,
+      "gain": 0.56,
+      "params": {
+        "duration_ms": 95,
+        "low_hz": 2600,
+        "high_hz": 9500
+      }
+    },
+    {
+      "type": "synth",
+      "engine": "thunder",
+      "subdivision": 1,
+      "pattern": [1.0, 0.0, 0.0, 0.0],
+      "trigger": "big_moment",
+      "cooldown_bars": 8,
+      "pan": 0.0,
+      "gain": 0.52,
+      "params": {
+        "duration_ms": 3400,
+        "crack_ms": 150
+      }
+    }
+  ]
+}

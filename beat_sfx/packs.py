@@ -22,6 +22,7 @@ from .const import (
     LAYER_TYPE_SAMPLE,
     LAYER_TYPE_SYNTH,
     MAX_BPM_BOUND,
+    MAX_COOLDOWN_BARS,
     MAX_GAIN,
     MAX_HUMANIZE_MS,
     MAX_PAN,
@@ -39,8 +40,10 @@ from .const import (
     PCM_32_SCALE,
     SAMPLE_AUTO_ANCHOR_RMS_MS,
     SAMPLE_AUTO_ANCHOR_WINDOW_MS,
+    TRIGGER_ALWAYS,
     VALID_LAYER_TYPES,
     VALID_SYNTH_ENGINES,
+    VALID_TRIGGERS,
     WAV_EXTENSIBLE_FORMAT_TAG,
     WAV_FLOAT_FORMAT_TAG,
     WAV_PCM_FORMAT_TAG,
@@ -82,9 +85,14 @@ def load_packs(custom_packs_dir: str | Path | None = None) -> dict[str, PackDefi
             continue
 
         if pack.pack_id in packs:
-            namespaced_id = f"{CUSTOM_PACK_ID_PREFIX}{pack.pack_id}"
+            base_id = f"{CUSTOM_PACK_ID_PREFIX}{pack.pack_id}"
+            namespaced_id = base_id
+            suffix = 2
+            while namespaced_id in packs:
+                namespaced_id = f"{base_id}_{suffix}"
+                suffix += 1
             LOGGER.info(
-                "Custom pack ID %r collides with built-in pack; registering as %r",
+                "Custom pack ID %r collides with existing pack; registering as %r",
                 pack.pack_id,
                 namespaced_id,
             )
@@ -257,9 +265,13 @@ def _parse_layer(raw: Any, pack_dir: Path) -> LayerDef:
     key_sync = bool(raw.get("key_sync", False))
     notes = _parse_notes(raw.get("notes", []))
     octave = _parse_octave(raw.get("octave", DEFAULT_OCTAVE))
+    trigger = _parse_trigger(raw.get("trigger", TRIGGER_ALWAYS))
+    cooldown_bars = _parse_cooldown_bars(raw.get("cooldown_bars", 0))
 
     if layer_type == LAYER_TYPE_SYNTH:
-        return _parse_synth_layer(raw, (subdivision, pattern, pan, gain, key_sync, notes, octave))
+        return _parse_synth_layer(
+            raw, (subdivision, pattern, pan, gain, key_sync, notes, octave, trigger, cooldown_bars)
+        )
 
     accent_paths, normal_paths = _parse_sample_paths(raw, pack_dir)
     raw_params = raw.get("params")
@@ -273,6 +285,8 @@ def _parse_layer(raw: Any, pack_dir: Path) -> LayerDef:
         params=params,
         accent_samples=accent_paths,
         normal_samples=normal_paths,
+        trigger=trigger,
+        cooldown_bars=cooldown_bars,
     )
 
 
@@ -310,12 +324,34 @@ def _parse_octave(octave: Any) -> int:
     return octave
 
 
+def _parse_trigger(trigger: Any) -> str:
+    """Validate optional layer trigger mode."""
+    if not isinstance(trigger, str) or trigger not in VALID_TRIGGERS:
+        raise ValueError(f"Invalid layer trigger {trigger!r}")
+    return trigger
+
+
+def _parse_cooldown_bars(cooldown_bars: Any) -> int:
+    """Validate optional minimum bar cooldown between triggered hits."""
+    if (
+        isinstance(cooldown_bars, bool)
+        or not isinstance(cooldown_bars, int)
+        or not (0 <= cooldown_bars <= MAX_COOLDOWN_BARS)
+    ):
+        raise ValueError(
+            f"Layer 'cooldown_bars'={cooldown_bars!r} outside [0, {MAX_COOLDOWN_BARS}]"
+        )
+    return cooldown_bars
+
+
 def _parse_synth_layer(
     raw: dict[str, Any],
-    common: tuple[int, tuple[float, ...], float, float, bool, tuple[str | None, ...], int],
+    common: tuple[
+        int, tuple[float, ...], float, float, bool, tuple[str | None, ...], int, str, int
+    ],
 ) -> LayerDef:
     """Validate synth engine fields and return a synth :class:`LayerDef`."""
-    subdivision, pattern, pan, gain, key_sync, notes, octave = common
+    subdivision, pattern, pan, gain, key_sync, notes, octave, trigger, cooldown_bars = common
     engine = raw.get("engine")
     if engine not in VALID_SYNTH_ENGINES:
         raise ValueError(f"Invalid synth engine {engine!r}")
@@ -333,6 +369,8 @@ def _parse_synth_layer(
         notes=notes,
         octave=octave,
         params=dict(params),
+        trigger=trigger,
+        cooldown_bars=cooldown_bars,
     )
 
 
@@ -392,7 +430,8 @@ def _scan_wav_chunks(data: bytes) -> tuple[tuple[int, int, int, int] | None, byt
             fmt_info = (format_tag, channels, sample_rate, bits_per_sample)
         elif chunk_id == b"data":
             pcm_data = data[chunk_start:chunk_end]
-            break
+            if fmt_info is not None:
+                break
         offset = chunk_end + (chunk_size % 2)
     return fmt_info, pcm_data
 

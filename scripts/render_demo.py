@@ -38,7 +38,9 @@ from beat_sfx.const import (  # noqa: E402
     ENGINE_FM_BELL,
     ENGINE_NOISE_BED,
     ENGINE_OSC_ADSR,
+    ENGINE_RAIN_PULSE,
     ENGINE_SLEIGH_BELLS,
+    ENGINE_THUNDER,
     LAYER_TYPE_SAMPLE,
     MAX_BPM_FOLD_ITERATIONS,
     MS_PER_SECOND,
@@ -58,7 +60,9 @@ from beat_sfx.synth import (  # noqa: E402
     render_drum_808,
     render_fm_bell,
     render_osc_adsr,
+    render_rain_pulse,
     render_sleigh_bell_pool,
+    render_thunder,
 )
 
 _BEATS_PER_BAR = 4
@@ -155,22 +159,48 @@ def _render_synth_hit(
     sleigh_hit: RenderBuffer | None,
 ) -> tuple[RenderBuffer, float] | None:
     """Synthesize one hit and return ``(buffer, gain_scale)``."""
+    buf: RenderBuffer | None = None
+    scale = layer.gain
     if layer.engine == ENGINE_SLEIGH_BELLS and sleigh_hit is not None:
-        return sleigh_hit, layer.gain * accent
-    if layer.engine == ENGINE_FM_BELL:
+        buf, scale = sleigh_hit, layer.gain * accent
+    elif layer.engine == ENGINE_FM_BELL:
         buf = render_fm_bell(
             ctx.sample_rate, freq_hz=freq_hz, accent=accent, params=layer.params, rng=ctx.rng
         )
-        return buf, layer.gain
-    if layer.engine == ENGINE_DRUM_808:
+    elif layer.engine == ENGINE_DRUM_808:
         buf = render_drum_808(ctx.sample_rate, accent=accent, params=layer.params, rng=ctx.rng)
-        return buf, layer.gain
-    if layer.engine == ENGINE_OSC_ADSR:
+    elif layer.engine == ENGINE_OSC_ADSR:
         buf = render_osc_adsr(
             ctx.sample_rate, freq_hz=freq_hz, accent=accent, params=layer.params, rng=ctx.rng
         )
-        return buf, layer.gain
-    return None
+    elif layer.engine == ENGINE_RAIN_PULSE:
+        buf = render_rain_pulse(ctx.sample_rate, accent=accent, params=layer.params, rng=ctx.rng)
+    elif layer.engine == ENGINE_THUNDER:
+        buf = render_thunder(ctx.sample_rate, accent=accent, params=layer.params, rng=ctx.rng)
+    return (buf, scale) if buf is not None else None
+
+
+def _pick_sample_hit(
+    accent: float,
+    sample_accent: list[RenderBuffer],
+    sample_normal: list[RenderBuffer],
+    rng: np.random.Generator,
+) -> RenderBuffer | None:
+    """Choose an accent or normal sample buffer for one hit."""
+    choices = (
+        sample_accent if (accent >= 0.7 and sample_accent) else (sample_normal or sample_accent)
+    )
+    return choices[int(rng.integers(0, len(choices)))] if choices else None
+
+
+def _jittered_anchor_sample(step_idx: int, step_sec: float, ctx: _RenderContext) -> int:
+    """Compute the sample index for a step anchor with optional humanize jitter."""
+    jitter_sec = (
+        float(ctx.rng.uniform(-ctx.humanize_ms, ctx.humanize_ms)) / MS_PER_SECOND
+        if ctx.humanize_ms > 0.0
+        else 0.0
+    )
+    return round((step_idx * step_sec + jitter_sec) * ctx.sample_rate)
 
 
 def _render_layer(mix: NDArray[np.float32], layer: LayerDef, ctx: _RenderContext) -> None:
@@ -179,47 +209,46 @@ def _render_layer(mix: NDArray[np.float32], layer: LayerDef, ctx: _RenderContext
         _render_noise_bed(mix, layer, ctx)
         return
 
-    sleigh_pool: list[RenderBuffer] | None = None
-    pool_idx = 0
-    if layer.engine == ENGINE_SLEIGH_BELLS:
-        params = {**layer.params, "bpm": ctx.effective_bpm}
-        sleigh_pool = render_sleigh_bell_pool(
-            ctx.sample_rate, count=10, accent=1.0, params=params, rng=ctx.rng
+    sleigh_pool = (
+        render_sleigh_bell_pool(
+            ctx.sample_rate,
+            count=10,
+            accent=1.0,
+            params={**layer.params, "bpm": ctx.effective_bpm},
+            rng=ctx.rng,
         )
-
+        if layer.engine == ENGINE_SLEIGH_BELLS
+        else None
+    )
+    pool_idx = 0
     sample_accent = [load_wav_sample(p, ctx.sample_rate) for p in layer.accent_samples]
     sample_normal = [load_wav_sample(p, ctx.sample_rate) for p in layer.normal_samples]
     step_sec = ctx.beat_sec / layer.subdivision
+    steps_per_bar = _BEATS_PER_BAR * layer.subdivision
     pattern_len = len(layer.pattern)
+    last_triggered_bar = -10_000
 
     for step_idx in range(ctx.total_beats * layer.subdivision):
+        bar_index = step_idx // steps_per_bar
+        if layer.cooldown_bars > 0 and (bar_index - last_triggered_bar) < layer.cooldown_bars:
+            continue
         accent = layer.pattern[step_idx % pattern_len]
         if accent <= 0.0:
             continue
-        jitter_sec = (
-            float(ctx.rng.uniform(-ctx.humanize_ms, ctx.humanize_ms)) / MS_PER_SECOND
-            if ctx.humanize_ms > 0.0
-            else 0.0
-        )
-        anchor_sample = round((step_idx * step_sec + jitter_sec) * ctx.sample_rate)
+        last_triggered_bar = bar_index
+        anchor_sample = _jittered_anchor_sample(step_idx, step_sec, ctx)
 
         if layer.layer_type == LAYER_TYPE_SAMPLE:
-            choices = (
-                sample_accent
-                if (accent >= 0.7 and sample_accent)
-                else (sample_normal or sample_accent)
-            )
-            if choices:
-                buf = choices[int(ctx.rng.integers(0, len(choices)))]
+            buf = _pick_sample_hit(accent, sample_accent, sample_normal, ctx.rng)
+            if buf is not None:
                 _mix_buffer(mix, buf, anchor_sample, layer.gain * accent, layer.pan)
             continue
 
         freq_hz = _resolve_layer_freq(layer, step_idx, ctx)
         if freq_hz is None:
             continue
-        sleigh_hit = None
+        sleigh_hit = sleigh_pool[pool_idx % len(sleigh_pool)] if sleigh_pool is not None else None
         if sleigh_pool is not None:
-            sleigh_hit = sleigh_pool[pool_idx % len(sleigh_pool)]
             pool_idx += 1
         rendered = _render_synth_hit(layer, accent, freq_hz, ctx, sleigh_hit)
         if rendered is not None:

@@ -25,7 +25,7 @@ from .const import (
     STREAM_MAX_LEAD_SEC,
     WAV_STREAM_UNKNOWN_SIZE,
 )
-from .scheduler import PackScheduler, SchedulerConfig, VoiceBankKey, build_voice_bank
+from .scheduler import PackScheduler, SchedulerConfig, VoiceBank, VoiceBankKey, build_voice_bank
 
 if TYPE_CHECKING:
     from .models import PackDefinition, TrackTiming
@@ -136,6 +136,7 @@ class OverlayStreamSession:
         self._scheduler = PackScheduler(pack, config_provider())
         self._bank_task: asyncio.Task[None] | None = None
         self._pending_bank_key: VoiceBankKey | None = None
+        self._ready_bank: tuple[VoiceBank, VoiceBankKey] | None = None
         self._closed = False
 
     def _get_timing(self, stream_time_sec: float) -> TrackTiming:
@@ -165,6 +166,10 @@ class OverlayStreamSession:
                 timing = self._get_timing(stream_time_sec)
                 self._scheduler.update_config(cfg)
                 self._maybe_start_bank_build(timing, cfg)
+                if self._ready_bank is not None:
+                    bank, ready_key = self._ready_bank
+                    self._ready_bank = None
+                    self._scheduler.swap_voice_bank(bank, ready_key)
 
                 pcm = await asyncio.to_thread(
                     self._scheduler.render_chunk_pcm16, chunk_frames, timing
@@ -216,7 +221,7 @@ class OverlayStreamSession:
                     (cfg.enable_key_sync, None),
                 )
                 if not self._closed:
-                    self._scheduler.swap_voice_bank(bank, desired_key)
+                    self._ready_bank = (bank, desired_key)
             finally:
                 if self._pending_bank_key == desired_key:
                     self._pending_bank_key = None

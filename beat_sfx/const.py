@@ -109,6 +109,8 @@ ENGINE_FM_BELL: Final[str] = "fm_bell"
 ENGINE_DRUM_808: Final[str] = "drum_808"
 ENGINE_OSC_ADSR: Final[str] = "osc_adsr"
 ENGINE_NOISE_BED: Final[str] = "noise_bed"
+ENGINE_RAIN_PULSE: Final[str] = "rain_pulse"
+ENGINE_THUNDER: Final[str] = "thunder"
 VALID_SYNTH_ENGINES: Final[frozenset[str]] = frozenset(
     {
         ENGINE_SLEIGH_BELLS,
@@ -116,8 +118,18 @@ VALID_SYNTH_ENGINES: Final[frozenset[str]] = frozenset(
         ENGINE_DRUM_808,
         ENGINE_OSC_ADSR,
         ENGINE_NOISE_BED,
+        ENGINE_RAIN_PULSE,
+        ENGINE_THUNDER,
     }
 )
+
+TRIGGER_ALWAYS: Final[str] = "always"
+TRIGGER_BIG_MOMENT: Final[str] = "big_moment"
+VALID_TRIGGERS: Final[frozenset[str]] = frozenset({TRIGGER_ALWAYS, TRIGGER_BIG_MOMENT})
+MAX_COOLDOWN_BARS: Final[int] = 64
+BIG_MOMENT_DENSITY_THRESHOLD: Final[float] = 0.72
+BIG_MOMENT_ENERGY_JUMP: Final[float] = 0.14
+BIG_MOMENT_LOOKBACK_SEC: Final[float] = 1.5
 
 # Music theory constants.
 A4_HZ: Final[float] = 440.0
@@ -209,6 +221,11 @@ DRUM_CLAP_BURST_OFFSETS_MS: Final[tuple[float, ...]] = (0.0, 11.0, 23.0, 36.0)
 DRUM_CLAP_BURST_DECAY_MS: Final[float] = 16.0
 DRUM_CLAP_TAIL_DECAY_MS: Final[float] = 160.0
 DRUM_SHAKER_DURATION_MS: Final[float] = 75.0
+DEFAULT_RAIN_PULSE_DURATION_MS: Final[float] = 95.0
+DEFAULT_RAIN_POOL_SIZE: Final[int] = 12
+DEFAULT_THUNDER_POOL_SIZE: Final[int] = 3
+DEFAULT_THUNDER_DURATION_MS: Final[float] = 2800.0
+DEFAULT_THUNDER_CRACK_MS: Final[float] = 140.0
 
 # Oscillator ADSR defaults.
 DEFAULT_OSC_FREQ_HZ: Final[float] = 440.0

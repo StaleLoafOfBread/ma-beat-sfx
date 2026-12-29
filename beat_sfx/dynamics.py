@@ -151,6 +151,18 @@ def _compute_density_level(rms: float | None, low_band: float | None) -> float:
     return _smoothstep(DENSITY_SPARSE_THRESHOLD, DENSITY_FULL_THRESHOLD, energy)
 
 
+def estimate_track_density(dynamics: TrackDynamics | None, time_sec: float) -> float | None:
+    """Estimate normalized groove energy in ``[0.0, 1.0]`` regardless of adaptive density config."""
+    if dynamics is None:
+        return None
+    dur = dynamics.duration_sec
+    rms = sample_curve(dynamics.rms_energy, time_sec, dur)
+    low_band = sample_curve(dynamics.band_rms_low, time_sec, dur)
+    if rms is None and low_band is None:
+        return None
+    return _compute_density_level(rms, low_band)
+
+
 def _compute_tone_alpha(centroid_hz: float | None) -> float:
     """Map track spectral centroid to a one-pole low-pass coefficient in ``[TONE_MIN_ALPHA, 1]``."""
     if centroid_hz is None or not math.isfinite(centroid_hz):

@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import json
 import math
+import struct
 import wave
 from pathlib import Path
 
 import numpy as np
 
-from beat_sfx.packs import load_packs, load_wav_sample
+from beat_sfx.packs import _decode_wav_bytes, load_packs, load_wav_sample
 
 EXPECTED_BUILTIN_PACKS = {
     "sleigh_bells",
+    "thunderstorm",
 }
 
 
@@ -106,6 +108,49 @@ def test_custom_pack_id_collision_is_namespaced(tmp_path: Path) -> None:
     assert not packs["sleigh_bells"].is_custom
     assert "custom_sleigh_bells" in packs
     assert packs["custom_sleigh_bells"].is_custom
+
+
+def test_duplicate_custom_pack_ids_get_unique_suffixes(tmp_path: Path) -> None:
+    """Multiple colliding custom packs receive unique namespaced IDs."""
+    for idx in range(3):
+        (tmp_path / f"dup_{idx}.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "id": "sleigh_bells",
+                    "name": f"Dup {idx}",
+                    "bpm_bounds": {"min": 80, "max": 140},
+                    "layers": [
+                        {
+                            "type": "synth",
+                            "engine": "sleigh_bells",
+                            "subdivision": 1,
+                            "pattern": [1.0],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+    packs = load_packs(tmp_path)
+    assert "custom_sleigh_bells" in packs
+    assert "custom_sleigh_bells_2" in packs
+    assert "custom_sleigh_bells_3" in packs
+
+
+def test_wav_decoder_accepts_data_chunk_before_fmt() -> None:
+    """WAV decoder locates both chunks even when ``data`` appears before ``fmt ``."""
+    pcm = struct.pack("<hh", 0, 16384)
+    data_chunk = b"data" + struct.pack("<I", len(pcm)) + pcm
+    fmt_payload = struct.pack("<HHIIHH", 1, 1, 48000, 96000, 2, 16)
+    fmt_chunk = b"fmt " + struct.pack("<I", len(fmt_payload)) + fmt_payload
+    body = b"WAVE" + data_chunk + fmt_chunk
+    wav_bytes = b"RIFF" + struct.pack("<I", len(body)) + body
+
+    samples, sample_rate = _decode_wav_bytes(wav_bytes)
+    assert sample_rate == 48000
+    assert samples.shape == (2, 1)
+    assert abs(float(samples[1, 0]) - 0.5) < 1e-4
 
 
 def test_wav_round_trip_and_resample(tmp_path: Path) -> None:

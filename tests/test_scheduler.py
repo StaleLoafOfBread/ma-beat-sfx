@@ -14,14 +14,16 @@ from beat_sfx.const import (
     UNTRACKED_SILENT,
     WAV_STREAM_UNKNOWN_SIZE,
 )
-from beat_sfx.models import BpmBounds, LayerDef, PackDefinition, TrackTiming
+from beat_sfx.models import BpmBounds, LayerDef, PackDefinition, TrackDynamics, TrackTiming
 from beat_sfx.packs import load_packs
 from beat_sfx.scheduler import (
     BeatGrid,
+    GridEvent,
     PackScheduler,
     SchedulerConfig,
     build_voice_bank,
     fold_bpm,
+    pattern_step_index,
 )
 from beat_sfx.stream import (
     OverlayStreamSession,
@@ -298,3 +300,141 @@ def test_streaming_wav_header_gate_and_session() -> None:
     assert emitted[1] == gate
     expected_pcm_bytes = round(0.05 * SAMPLE_RATE) * 2 * 2
     assert len(emitted[2]) == expected_pcm_bytes
+
+
+def test_pattern_step_index_multi_bar_and_single_bar() -> None:
+    """Multi-bar patterns advance bar by bar; shorter patterns wrap inside each bar."""
+    ev_bar2_beat1 = GridEvent(time_sec=4.5, step_in_bar=1, bar_index=2)
+    assert pattern_step_index(ev_bar2_beat1, pattern_len=16, steps_per_bar=4) == 9
+    assert pattern_step_index(ev_bar2_beat1, pattern_len=4, steps_per_bar=4) == 1
+    assert pattern_step_index(ev_bar2_beat1, pattern_len=2, steps_per_bar=4) == 1
+
+
+def test_uniform_events_wrap_step_in_bar() -> None:
+    """BPM-only grid wraps ``step_in_bar`` modulo steps per bar and increments ``bar_index``."""
+    grid = BeatGrid(effective_bpm=120.0, beats_per_bar=4)
+    events = grid.events_in_window(0.0, 2.6, subdivision=1)
+    assert [(round(e.time_sec, 3), e.step_in_bar, e.bar_index) for e in events] == [
+        (0.0, 0, 0),
+        (0.5, 1, 0),
+        (1.0, 2, 0),
+        (1.5, 3, 0),
+        (2.0, 0, 1),
+        (2.5, 1, 1),
+    ]
+
+
+def test_tracked_events_extrapolate_negative_pre_intro_bars() -> None:
+    """Pre-``beats[0]`` intro extrapolation assigns negative bar indices cleanly."""
+    grid = BeatGrid(effective_bpm=120.0, beats=(2.0, 2.5, 3.0), downbeats=(2.0,), beats_per_bar=4)
+    events = grid.events_in_window(0.0, 2.1, subdivision=1)
+    assert [(round(e.time_sec, 3), e.step_in_bar, e.bar_index) for e in events] == [
+        (0.0, 0, -1),
+        (0.5, 1, -1),
+        (1.0, 2, -1),
+        (1.5, 3, -1),
+        (2.0, 0, 0),
+    ]
+
+
+def test_big_moment_and_cooldown_ignore_disabled_adaptive_density() -> None:
+    """Quiet tracks do not fire ``big_moment`` hits when ``enable_adaptive_density`` is off."""
+    pack = PackDefinition(
+        pack_id="big_moment_test",
+        name="Big Moment Test",
+        description="",
+        bpm_bounds=BpmBounds(min_bpm=60.0, max_bpm=180.0),
+        humanize_ms=0.0,
+        layers=(
+            LayerDef(
+                layer_type="synth",
+                engine="drum_808",
+                subdivision=1,
+                pattern=(1.0, 0.0, 0.0, 0.0),
+                trigger="big_moment",
+                cooldown_bars=2,
+                params={"mode": "kick"},
+            ),
+        ),
+        source_dir=Path(),
+    )
+    cfg = SchedulerConfig(
+        sample_rate=SAMPLE_RATE,
+        master_gain=1.0,
+        enable_adaptive_density=False,
+        enable_dynamic_volume=False,
+        enable_humanization=False,
+    )
+
+    quiet_dyn = TrackDynamics(
+        duration_sec=10.0,
+        rms_energy=(0.15, 0.15),
+        band_rms_low=(0.10, 0.10),
+    )
+    quiet_sched = PackScheduler(pack, cfg, rng=np.random.default_rng(1))
+    quiet_out = quiet_sched.render_chunk_float32(
+        SAMPLE_RATE * 2,
+        TrackTiming(track_key="q", bpm=120.0, elapsed_sec=0.0, is_playing=True, dynamics=quiet_dyn),
+    )
+    assert float(np.max(np.abs(quiet_out))) == 0.0
+
+    loud_dyn = TrackDynamics(
+        duration_sec=10.0,
+        rms_energy=(0.90, 0.90),
+        band_rms_low=(0.85, 0.85),
+    )
+    loud_sched = PackScheduler(pack, cfg, rng=np.random.default_rng(1))
+    # Bar 0 fires (t=0.0); bar 1 (t=2.0) is suppressed by cooldown_bars=2; bar 2 (t=4.0) fires.
+    bar0 = loud_sched.render_chunk_float32(
+        SAMPLE_RATE * 2,
+        TrackTiming(track_key="l", bpm=120.0, elapsed_sec=0.0, is_playing=True, dynamics=loud_dyn),
+    )
+    bar1 = loud_sched.render_chunk_float32(
+        SAMPLE_RATE * 2,
+        TrackTiming(track_key="l", bpm=120.0, elapsed_sec=2.0, is_playing=True, dynamics=loud_dyn),
+    )
+    bar2 = loud_sched.render_chunk_float32(
+        SAMPLE_RATE * 2,
+        TrackTiming(track_key="l", bpm=120.0, elapsed_sec=4.0, is_playing=True, dynamics=loud_dyn),
+    )
+    assert float(np.max(np.abs(bar0))) > 0.1
+    assert float(np.max(np.abs(bar1[100:]))) == 0.0
+    assert float(np.max(np.abs(bar2))) > 0.1
+
+
+def test_playback_speed_scales_scheduled_hit_timing() -> None:
+    """At 2x playback speed, a downbeat 1.0 s into the track plays at 0.5 s of output."""
+    pack = PackDefinition(
+        pack_id="speed_test",
+        name="Speed Test",
+        description="",
+        bpm_bounds=BpmBounds(min_bpm=60.0, max_bpm=180.0),
+        humanize_ms=0.0,
+        layers=(
+            LayerDef(
+                layer_type="synth",
+                engine="fm_bell",
+                subdivision=1,
+                pattern=(1.0, 0.0, 0.0, 0.0),
+                params={"preset": "cowbell"},
+            ),
+        ),
+        source_dir=Path(),
+    )
+    scheduler = PackScheduler(
+        pack,
+        SchedulerConfig(sample_rate=SAMPLE_RATE, master_gain=1.0, enable_humanization=False),
+        rng=np.random.default_rng(1),
+    )
+    timing = TrackTiming(
+        track_key="spd",
+        bpm=120.0,
+        beats=(1.0, 1.5, 2.0),
+        downbeats=(1.0,),
+        elapsed_sec=0.0,
+        is_playing=True,
+        playback_speed=2.0,
+    )
+    out = scheduler.render_chunk_float32(SAMPLE_RATE, timing)[:, 0]
+    first_hit_sec = int(np.argmax(np.abs(out) > 1e-3)) / SAMPLE_RATE
+    assert abs(first_hit_sec - 0.5) < 0.02

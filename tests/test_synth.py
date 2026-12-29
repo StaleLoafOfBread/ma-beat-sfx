@@ -9,8 +9,10 @@ from beat_sfx.synth import (
     render_drum_808,
     render_fm_bell,
     render_osc_adsr,
+    render_rain_pulse,
     render_sleigh_bell_pool,
     render_sleigh_bells,
+    render_thunder,
 )
 
 SAMPLE_RATE = 48000
@@ -33,6 +35,9 @@ def test_all_engines_return_finite_float32_under_unit_peak() -> None:
         render_drum_808(SAMPLE_RATE, accent=0.8, params={"mode": "hat"}, rng=rng),
         render_osc_adsr(
             SAMPLE_RATE, freq_hz=440.0, accent=0.8, params={"waveform": "saw"}, rng=rng
+        ),
+        render_osc_adsr(
+            SAMPLE_RATE, freq_hz=110.0, accent=0.8, params={"waveform": "theremin"}, rng=rng
         ),
     ]
     for buf in buffers:
@@ -86,3 +91,21 @@ def test_noise_bed_generator_continuity() -> None:
     assert np.all(np.isfinite(block_b))
     assert float(np.max(np.abs(block_a))) > 0.0
     assert not np.allclose(block_a, block_b)
+
+
+def test_rain_pulse_and_thunder_render_stereo_finite() -> None:
+    """Weather synthesis engines render finite stereo float32 buffers within unit peak."""
+    rng = np.random.default_rng(17)
+    rain = render_rain_pulse(SAMPLE_RATE, accent=0.9, rng=rng)
+    thunder = render_thunder(
+        SAMPLE_RATE, accent=1.0, params={"duration_ms": 1200, "crack_ms": 120}, rng=rng
+    )
+    for buf in (rain, thunder):
+        assert buf.samples.dtype == np.float32
+        assert buf.samples.ndim == 2
+        assert buf.samples.shape[1] == 2
+        assert buf.samples.shape[0] > 0
+        assert buf.sample_rate == SAMPLE_RATE
+        assert np.all(np.isfinite(buf.samples))
+        assert float(np.max(np.abs(buf.samples))) <= 1.0
+        assert float(np.max(np.abs(buf.samples))) > 0.05

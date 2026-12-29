@@ -122,6 +122,7 @@ class BeatSfxProvider(MusicProvider):
     _analysis_retry_after: dict[str, tuple[float, int]]
     _analysis_inflight: set[str]
     _analysis_tasks: set[asyncio.Task[None]]
+    _prefetch_tasks: dict[str, asyncio.Task[None]]
     _unregister_handles: list[Callable[[], None]]
     _active_sessions: set[OverlayStreamSession]
 
@@ -232,6 +233,7 @@ class BeatSfxProvider(MusicProvider):
         self._analysis_retry_after = {}
         self._analysis_inflight = set()
         self._analysis_tasks = set()
+        self._prefetch_tasks = {}
         self._unregister_handles = []
         self._active_sessions = set()
 
@@ -267,6 +269,13 @@ class BeatSfxProvider(MusicProvider):
         for session in list(self._active_sessions):
             await session.close()
         self._active_sessions.clear()
+
+        for task in list(self._prefetch_tasks.values()):
+            task.cancel()
+        for task in list(self._prefetch_tasks.values()):
+            with suppress(asyncio.CancelledError):
+                await task
+        self._prefetch_tasks.clear()
 
         for task in list(self._analysis_tasks):
             task.cancel()
@@ -527,11 +536,9 @@ class BeatSfxProvider(MusicProvider):
         if mode != PREFETCH_ENDLESS:
             return
         task_name = f"beat_sfx_prefetch_{queue.queue_id}"
-        existing = getattr(self, "_prefetch_tasks", {}).get(queue.queue_id)
+        existing = self._prefetch_tasks.get(queue.queue_id)
         if existing is not None and not existing.done():
             return
-        if not hasattr(self, "_prefetch_tasks"):
-            self._prefetch_tasks: dict[str, asyncio.Task[None]] = {}
         self._prefetch_tasks[queue.queue_id] = self.mass.create_task(
             self._run_endless_prefetch(queue.queue_id), name=task_name
         )
@@ -567,20 +574,24 @@ class BeatSfxProvider(MusicProvider):
         if not flow_log:
             return None
         cumulative = 0.0
+        chosen_start = 0.0
         chosen = flow_log[-1]
         for entry in flow_log:
             if entry.seconds_streamed is None:
                 chosen = entry
+                chosen_start = cumulative
                 break
             entry_dur = float(entry.seconds_streamed)
             if stream_time_sec < cumulative + entry_dur:
                 chosen = entry
+                chosen_start = cumulative
                 break
+            chosen_start = cumulative
             cumulative += entry_dur
         resolved_item = self.mass.player_queues.get_item(queue.queue_id, chosen.queue_item_id)
         elapsed_sec = (
             float(chosen.seek_position or 0.0)
-            + max(0.0, stream_time_sec - cumulative) * playback_speed
+            + max(0.0, stream_time_sec - chosen_start) * playback_speed
         )
         return (resolved_item if resolved_item is not None else item), elapsed_sec
 

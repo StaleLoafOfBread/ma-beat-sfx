@@ -58,6 +58,8 @@ class LayerDef:
     params: dict[str, Any] = field(default_factory=dict)
     accent_samples: tuple[Path, ...] = ()
     normal_samples: tuple[Path, ...] = ()
+    trigger: str = "always"
+    cooldown_bars: int = 0
 
 
 @dataclass(frozen=True)

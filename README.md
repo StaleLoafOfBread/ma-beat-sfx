@@ -9,6 +9,7 @@ synthesis and optional user-supplied `.wav` sample packs.
 | ID | Name | Description |
 | --- | --- | --- |
 | `sleigh_bells` | Sleigh Bells | Warm, resonant sleigh bells on eighth notes with accented beats 1 and 3. |
+| `thunderstorm` | Thunderstorm | Beat-synced raindrops, tin-roof pings, puddle splashes, and rolling thunderclaps on big moments. |
 
 ## Installation
 
@@ -89,8 +90,8 @@ rejected). Colliding IDs are automatically namespaced with `custom_`.
 
 Supported synth engines for `"type": "synth"` layers: `sleigh_bells`, `fm_bell` (with optional
 `"preset": "cowbell"` or `"woodblock"`), `drum_808` (`kick`, `clap`, `snare`, `shaker`, `hat`),
-`osc_adsr` (`sine`, `triangle`, `square`, `saw`), and `noise_bed` (`pink`, `brown`, optional
-`crackle`).
+`osc_adsr` (`sine`, `triangle`, `square`, `saw`, `theremin`), `noise_bed` (`pink`, `brown`, optional
+`crackle`), `rain_pulse`, and `thunder`.
 
 ## Standalone Audition Script
 

@@ -67,6 +67,10 @@
       "sleigh_bells": {
         "name": "BeatSFX: Sleigh Bells",
         "description": "Warm, resonant sleigh bells on eighth notes with accented beats 1 and 3."
+      },
+      "thunderstorm": {
+        "name": "BeatSFX: Thunderstorm",
+        "description": "Beat-synced raindrops, tin-roof pings, puddle splashes, and rolling thunderclaps on big moments."
       }
     }
   }

@@ -11,6 +11,9 @@ import numpy as np
 
 from .const import (
     ACCENT_THRESHOLD,
+    BIG_MOMENT_DENSITY_THRESHOLD,
+    BIG_MOMENT_ENERGY_JUMP,
+    BIG_MOMENT_LOOKBACK_SEC,
     DEFAULT_BEATS_PER_BAR,
     DEFAULT_BPM,
     DEFAULT_DRUM_POOL_SIZE,
@@ -19,8 +22,10 @@ from .const import (
     DEFAULT_ENABLE_HUMANIZATION,
     DEFAULT_ENABLE_TONE_MATCH,
     DEFAULT_ENABLE_VOCAL_DUCKING,
+    DEFAULT_RAIN_POOL_SIZE,
     DEFAULT_SAMPLE_RATE,
     DEFAULT_SLEIGH_POOL_SIZE,
+    DEFAULT_THUNDER_POOL_SIZE,
     DOWNBEAT_TOLERANCE_SEC,
     DRIFT_RESYNC_THRESHOLD_SEC,
     DYNAMICS_SMOOTH_ATTACK_MS,
@@ -29,7 +34,9 @@ from .const import (
     ENGINE_FM_BELL,
     ENGINE_NOISE_BED,
     ENGINE_OSC_ADSR,
+    ENGINE_RAIN_PULSE,
     ENGINE_SLEIGH_BELLS,
+    ENGINE_THUNDER,
     FADE_RAMP_MS,
     HUMANIZE_PAN_DRIFT,
     HUMANIZE_PITCH_PCT,
@@ -44,6 +51,7 @@ from .const import (
     PHRASE_BARS,
     PHRASE_DOWNBEAT_BOOST,
     SECONDS_PER_MINUTE,
+    TRIGGER_BIG_MOMENT,
     UNTRACKED_DEFAULT_BPM,
     UNTRACKED_SILENT,
     VOICE_STEAL_FADE_MS,
@@ -52,7 +60,9 @@ from .dynamics import (
     DynamicsConfig,
     OnePoleToneFilter,
     compute_density_scale,
+    estimate_track_density,
     evaluate_dynamics,
+    sample_curve,
 )
 from .music_theory import degree_to_hz
 from .packs import load_wav_sample
@@ -61,7 +71,9 @@ from .synth import (
     render_drum_808,
     render_fm_bell,
     render_osc_adsr,
+    render_rain_pulse,
     render_sleigh_bell_pool,
+    render_thunder,
 )
 
 if TYPE_CHECKING:
@@ -326,6 +338,7 @@ class BeatGrid:
         first_step = max(0, math.ceil((start_sec - 1e-9) / step_sec))
         events: list[GridEvent] = []
         step_idx = first_step
+        steps_per_bar = self._beats_per_bar * subdivision
         while True:
             t = step_idx * step_sec
             if t >= end_sec:
@@ -333,8 +346,8 @@ class BeatGrid:
             events.append(
                 GridEvent(
                     time_sec=t,
-                    step_in_bar=step_idx,
-                    bar_index=step_idx // (self._beats_per_bar * subdivision),
+                    step_in_bar=step_idx % steps_per_bar,
+                    bar_index=step_idx // steps_per_bar,
                 )
             )
             step_idx += 1
@@ -354,9 +367,16 @@ class BeatGrid:
             for rel_beat in range(first_pre, 0):
                 t0 = beats[0] + rel_beat * beat_step_sec
                 t1 = t0 + beat_step_sec
-                base_bar_beat = (self._beat_in_bar[0] + rel_beat) % self._beats_per_bar
+                raw_bar_beat = self._beat_in_bar[0] + rel_beat
+                bar_index = raw_bar_beat // self._beats_per_bar
+                base_bar_beat = raw_bar_beat % self._beats_per_bar
                 self._append_interval(
-                    events, (t0, t1), (base_bar_beat, 0), subdivision, start_sec, end_sec
+                    events,
+                    (t0, t1),
+                    (base_bar_beat, bar_index),
+                    subdivision,
+                    start_sec,
+                    end_sec,
                 )
 
         # Analyzed beat intervals, resetting step index at every downbeat.
@@ -474,7 +494,42 @@ def build_voice_bank(
     return VoiceBank(layers=layer_banks, sample_rate=sample_rate, effective_bpm=effective_bpm)
 
 
-def _build_layer_bank(  # noqa: PLR0913
+def _build_atmospheric_layer_bank(
+    layer: LayerDef,
+    sample_rate: int,
+    rng: np.random.Generator,
+) -> LayerBank | None:
+    """Build pre-rendered buffer pools for atmospheric weather synth layers."""
+    if layer.engine == ENGINE_RAIN_PULSE:
+        accent_pool = tuple(
+            render_rain_pulse(sample_rate, accent=1.0, params=layer.params, rng=rng)
+            for _ in range(DEFAULT_RAIN_POOL_SIZE)
+        )
+        normal_pool = tuple(
+            render_rain_pulse(sample_rate, accent=0.58, params=layer.params, rng=rng)
+            for _ in range(DEFAULT_RAIN_POOL_SIZE)
+        )
+        max_anchor = max((b.anchor_offset_samples for b in (*accent_pool, *normal_pool)), default=0)
+        return LayerBank(
+            accent_pool=accent_pool,
+            normal_pool=normal_pool,
+            max_anchor_offset_samples=max_anchor,
+        )
+    if layer.engine == ENGINE_THUNDER:
+        pool = tuple(
+            render_thunder(sample_rate, accent=1.0, params=layer.params, rng=rng)
+            for _ in range(DEFAULT_THUNDER_POOL_SIZE)
+        )
+        max_anchor = max((b.anchor_offset_samples for b in pool), default=0)
+        return LayerBank(
+            accent_pool=pool,
+            normal_pool=pool,
+            max_anchor_offset_samples=max_anchor,
+        )
+    return None
+
+
+def _build_layer_bank(  # noqa: PLR0911, PLR0913
     layer: LayerDef,
     sample_rate: int,
     effective_bpm: float | None,
@@ -538,6 +593,10 @@ def _build_layer_bank(  # noqa: PLR0913
             for _ in range(DEFAULT_DRUM_POOL_SIZE)
         )
         return LayerBank(accent_pool=accent_pool, normal_pool=normal_pool)
+
+    atmospheric = _build_atmospheric_layer_bank(layer, sample_rate, rng)
+    if atmospheric is not None:
+        return atmospheric
 
     # Pre-render a varied round-robin pool for unpitched FM bells, cowbells, and woodblocks.
     if layer.engine == ENGINE_FM_BELL and not layer.key_sync:
@@ -620,6 +679,7 @@ class PackScheduler:
         self._active_voices: list[_ActiveVoice] = []
         self._pool_cursors: list[int] = [0 for _ in pack.layers]
         self._last_triggered_sec: list[float] = [-math.inf for _ in pack.layers]
+        self._last_big_moment_bar: list[int] = [-10_000 for _ in pack.layers]
         self._noise_beds: dict[int, NoiseBedGenerator] = {
             idx: NoiseBedGenerator(
                 sample_rate=config.sample_rate,
@@ -713,8 +773,10 @@ class PackScheduler:
             self._tone_filter.reset()
 
         assert self._internal_pos_sec is not None
+        speed = max(0.25, timing.playback_speed)
+        track_chunk_sec = chunk_sec * speed
         window_start = self._internal_pos_sec
-        window_end = window_start + chunk_sec
+        window_end = window_start + track_chunk_sec
 
         dyn_cfg = DynamicsConfig(
             enable_dynamic_volume=self._config.enable_dynamic_volume,
@@ -728,7 +790,7 @@ class PackScheduler:
             self._smoothed_dyn_gain = dyn.gain
         gain_ramp = self._smooth_dynamic_gain(dyn.gain, num_frames, chunk_sec)
 
-        self._schedule_chunk_events(window_start, window_end, grid, dyn)
+        self._schedule_chunk_events(window_start, window_end, grid, dyn, timing=timing)
         mix = self._mix_active_voices(num_frames)
         self._mix_noise_beds(mix)
         self._tone_filter.apply(mix, dyn.tone_alpha)
@@ -776,6 +838,7 @@ class PackScheduler:
     def _reset_layer_cursors(self) -> None:
         """Clear per-layer event high-water marks after a seek or track change."""
         self._last_triggered_sec = [-math.inf for _ in self._pack.layers]
+        self._last_big_moment_bar = [-10_000 for _ in self._pack.layers]
 
     def _render_fade_out_silence(self, num_frames: int) -> NDArray[np.float32]:
         """Fade any sounding voices to exact silence when paused or unanalyzed."""
@@ -813,6 +876,43 @@ class PackScheduler:
         ramp = np.linspace(0.0, 1.0, fade_len, endpoint=False, dtype=np.float32)
         mix[:fade_len] *= ramp[:, np.newaxis]
 
+    def _is_big_moment(self, timing: TrackTimingModel | None, event_time_sec: float) -> bool:
+        """Return ``True`` when track dynamics indicate a chorus, drop, or energy surge."""
+        if timing is None or timing.dynamics is None:
+            return True
+        raw_density = estimate_track_density(timing.dynamics, event_time_sec)
+        if raw_density is not None and raw_density >= BIG_MOMENT_DENSITY_THRESHOLD:
+            return True
+        dynamics = timing.dynamics
+        now_rms = sample_curve(dynamics.rms_energy, event_time_sec, dynamics.duration_sec)
+        prev_rms = sample_curve(
+            dynamics.rms_energy,
+            max(0.0, event_time_sec - BIG_MOMENT_LOOKBACK_SEC),
+            dynamics.duration_sec,
+        )
+        if now_rms is not None and prev_rms is not None:
+            return (now_rms - prev_rms) >= BIG_MOMENT_ENERGY_JUMP
+        return False
+
+    def _can_trigger_big_moment(
+        self,
+        layer_idx: int,
+        layer: LayerDef,
+        event: GridEvent,
+        *,
+        timing: TrackTimingModel | None,
+    ) -> bool:
+        """Return ``True`` if a ``big_moment`` layer is off cooldown and energy qualifies."""
+        if layer.trigger != TRIGGER_BIG_MOMENT:
+            return True
+        bars_since = event.bar_index - self._last_big_moment_bar[layer_idx]
+        if layer.cooldown_bars > 0 and bars_since < layer.cooldown_bars:
+            return False
+        if not self._is_big_moment(timing, event.time_sec):
+            return False
+        self._last_big_moment_bar[layer_idx] = event.bar_index
+        return True
+
     def _schedule_layer_event(  # noqa: PLR0913
         self,
         layer_idx: int,
@@ -823,6 +923,7 @@ class PackScheduler:
         window_start: float,
         density_level: float,
         steps_per_bar: int,
+        timing: TrackTimingModel | None = None,
     ) -> None:
         """Compute dynamics, humanization, and enqueue one triggered hit event."""
         if event.time_sec <= self._last_triggered_sec[layer_idx] + 1e-6:
@@ -832,6 +933,8 @@ class PackScheduler:
         step_idx = pattern_step_index(event, len(layer.pattern), steps_per_bar)
         base_accent = layer.pattern[step_idx]
         if base_accent <= 0.0:
+            return
+        if not self._can_trigger_big_moment(layer_idx, layer, event, timing=timing):
             return
 
         accent = base_accent
@@ -866,11 +969,12 @@ class PackScheduler:
             return
 
         sample_rate = self._config.sample_rate
+        speed = max(0.25, timing.playback_speed) if timing is not None else 1.0
         humanize_sec = self._pack.humanize_ms / MS_PER_SECOND
         jitter_sec = (
             float(self._rng.uniform(-humanize_sec, humanize_sec)) if humanize_sec > 0.0 else 0.0
         )
-        hit_sample = round((event.time_sec + jitter_sec - window_start) * sample_rate)
+        hit_sample = round(((event.time_sec + jitter_sec - window_start) / speed) * sample_rate)
         effective_anchor = round(buf.anchor_offset_samples / playback_rate)
         self._enqueue_voice(
             layer_idx,
@@ -883,7 +987,13 @@ class PackScheduler:
         )
 
     def _schedule_chunk_events(
-        self, window_start: float, window_end: float, grid: BeatGrid, dyn: object | None = None
+        self,
+        window_start: float,
+        window_end: float,
+        grid: BeatGrid,
+        dyn: object | None = None,
+        *,
+        timing: TrackTimingModel | None = None,
     ) -> None:
         """Queue all layer hits whose rendered buffers overlap ``[window_start, window_end)``."""
         assert self._voice_bank is not None
@@ -891,13 +1001,16 @@ class PackScheduler:
             return
         density_level = float(getattr(dyn, "density_level", 1.0))
         sample_rate = self._config.sample_rate
+        speed = max(0.25, timing.playback_speed) if timing is not None else 1.0
         humanize_sec = self._pack.humanize_ms / MS_PER_SECOND
 
         for layer_idx, layer in enumerate(self._pack.layers):
             if layer.engine == ENGINE_NOISE_BED:
                 continue
             layer_bank = self._voice_bank.layers[layer_idx]
-            lookahead_sec = (layer_bank.max_anchor_offset_samples / sample_rate) + humanize_sec
+            lookahead_sec = (
+                (layer_bank.max_anchor_offset_samples / sample_rate) * speed
+            ) + humanize_sec
             # Small backward margin lets events already triggered earlier avoid double-firing.
             query_start = max(window_start, self._last_triggered_sec[layer_idx] + 1e-6)
             query_end = window_end + lookahead_sec
@@ -913,6 +1026,7 @@ class PackScheduler:
                     window_start=window_start,
                     density_level=density_level,
                     steps_per_bar=grid.beats_per_bar * layer.subdivision,
+                    timing=timing,
                 )
 
     def _pick_hit_buffer(
