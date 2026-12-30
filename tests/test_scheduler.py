@@ -6,9 +6,10 @@ import asyncio
 import logging
 import struct
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
+import pytest
 
 from beat_sfx import scheduler as sched_mod
 from beat_sfx import stream as stream_mod
@@ -36,9 +37,6 @@ from beat_sfx.stream import (
     build_streaming_wav_header,
 )
 
-if TYPE_CHECKING:
-    import pytest
-
 SAMPLE_RATE = DEFAULT_SAMPLE_RATE
 
 
@@ -48,10 +46,20 @@ def test_fold_bpm() -> None:
     assert fold_bpm(170.0, bounds) == 85.0
     assert fold_bpm(50.0, bounds) == 100.0
     assert fold_bpm(120.0, bounds) == 120.0
+    assert fold_bpm(148.0, bounds) == 74.0
+    assert fold_bpm(146.0, bounds) == 146.0
     assert fold_bpm(0.0, bounds) is None
     assert fold_bpm(-90.0, bounds) is None
     assert fold_bpm(float("nan"), bounds) is None
     assert fold_bpm(None, bounds) is None
+
+    octave_bounds = BpmBounds(min_bpm=65.0, max_bpm=130.0)
+    assert fold_bpm(135.0, octave_bounds) == 67.5
+    assert fold_bpm(148.0, octave_bounds) == 74.0
+    assert fold_bpm(170.0, octave_bounds) == 85.0
+    assert fold_bpm(60.0, octave_bounds) == 120.0
+    assert fold_bpm(130.0, octave_bounds) == 130.0
+    assert fold_bpm(65.0, octave_bounds) == 65.0
 
 
 def test_beat_grid_four_four_and_three_four_downbeat_reset() -> None:
@@ -102,7 +110,7 @@ def test_sleigh_bell_peak_aligns_within_one_ms_of_beat() -> None:
     scheduler = PackScheduler(pack, cfg, rng=np.random.default_rng(1))
     bank = build_voice_bank(pack, SAMPLE_RATE, 120.0, None, (True, np.random.default_rng(1)))
     scheduler.swap_voice_bank(bank, ("t1", 120.0, None, True))
-    anchor_samples = bank.layers[0].max_anchor_offset_samples
+    anchor_samples = bank.layers[0].accent_pool[0].anchor_offset_samples
 
     # Render 1.0 s in 100 ms chunks advancing elapsed_sec just like live playback.
     frames_per_chunk = SAMPLE_RATE // 10
@@ -587,3 +595,135 @@ def test_all_key_synced_pack_warns_when_key_sync_disabled(
     with caplog.at_level(logging.WARNING):
         build_voice_bank(pack, SAMPLE_RATE, 120.0, None, (False, np.random.default_rng(1)))
     assert any("no playable layers" in rec.message for rec in caplog.records)
+
+
+def test_beat_grid_folds_fast_tracked_beats_preserving_downbeats() -> None:
+    """Fast analyzed beats thin to match folded effective BPM across intro, body, and outro."""
+    raw_step = 60.0 / 170.0
+    # Include one pickup beat before the first downbeat.
+    beats = tuple(round(0.5 + i * raw_step, 6) for i in range(25))
+    downbeats = tuple(beats[i] for i in range(1, len(beats), 4))
+    timing = TrackTiming(
+        track_key="fast",
+        bpm=170.0,
+        beats=beats,
+        downbeats=downbeats,
+        is_playing=True,
+    )
+    grid, eff_bpm = BeatGrid.from_timing(
+        timing,
+        BpmBounds(min_bpm=65.0, max_bpm=130.0),
+        untracked_behavior=UNTRACKED_SILENT,
+        default_bpm=120.0,
+    )
+    assert grid is not None
+    assert eff_bpm == pytest.approx(85.0, abs=0.05)
+
+    expected_eighth_sec = 60.0 / 85.0 / 2.0
+    intro = grid.events_in_window(0.0, beats[1], subdivision=2)
+    body = grid.events_in_window(beats[1], beats[-1], subdivision=2)
+    outro = grid.events_in_window(beats[-1], beats[-1] + 4.0, subdivision=2)
+
+    body_dt = float(np.median(np.diff([e.time_sec for e in body])))
+    intro_dt = float(np.median(np.diff([e.time_sec for e in intro])))
+    outro_dt = float(np.median(np.diff([e.time_sec for e in outro])))
+    assert abs(body_dt - expected_eighth_sec) < 0.005
+    assert abs(intro_dt - body_dt) < 0.005
+    assert abs(outro_dt - body_dt) < 0.005
+
+    for db in downbeats:
+        matches = [e for e in body if abs(e.time_sec - db) < 0.002]
+        assert len(matches) == 1
+        assert matches[0].step_in_bar == 0
+
+
+def test_beat_grid_folds_double_time_beats_despite_half_time_bpm_tag() -> None:
+    """Double-time beat timestamps fold based on actual spacing even when BPM tag is half."""
+    raw_step = 60.0 / 170.0
+    beats = tuple(round(0.5 + i * raw_step, 6) for i in range(24))
+    downbeats = tuple(beats[::4])
+    timing = TrackTiming(
+        track_key="dt",
+        bpm=85.0,
+        beats=beats,
+        downbeats=downbeats,
+        is_playing=True,
+    )
+    grid, eff_bpm = BeatGrid.from_timing(
+        timing,
+        BpmBounds(min_bpm=65.0, max_bpm=130.0),
+        untracked_behavior=UNTRACKED_SILENT,
+        default_bpm=120.0,
+    )
+    assert grid is not None
+    assert eff_bpm == pytest.approx(85.0, abs=0.05)
+    body = grid.events_in_window(beats[0], beats[-1], subdivision=2)
+    body_dt = float(np.median(np.diff([e.time_sec for e in body])))
+    assert abs(body_dt - (60.0 / 85.0 / 2.0)) < 0.005
+
+
+def test_beat_grid_subdivides_slow_tracked_beats() -> None:
+    """Slow tracked beats subdivide evenly to match folded double-time effective BPM."""
+    beats = (0.5, 1.5, 2.5, 3.5, 4.5)
+    downbeats = (0.5, 4.5)
+    timing = TrackTiming(
+        track_key="slow",
+        bpm=60.0,
+        beats=beats,
+        downbeats=downbeats,
+        is_playing=True,
+    )
+    grid, eff_bpm = BeatGrid.from_timing(
+        timing,
+        BpmBounds(min_bpm=65.0, max_bpm=130.0),
+        untracked_behavior=UNTRACKED_SILENT,
+        default_bpm=120.0,
+    )
+    assert grid is not None
+    assert eff_bpm == pytest.approx(120.0, abs=0.05)
+
+    body = grid.events_in_window(0.5, 4.6, subdivision=1)
+    assert [round(e.time_sec, 3) for e in body] == [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5]
+    intro = grid.events_in_window(0.0, 0.5, subdivision=1)
+    outro = grid.events_in_window(4.5, 6.0, subdivision=1)
+    assert abs(float(np.median(np.diff([e.time_sec for e in intro + body]))) - 0.5) < 0.005
+    assert abs(float(np.median(np.diff([e.time_sec for e in outro]))) - 0.5) < 0.005
+
+
+def test_beat_grid_thins_fast_three_four_without_cramped_interval() -> None:
+    """Thinning odd-meter fast beats preserves downbeats without short hiccup intervals."""
+    raw_step = 1.0 / 3.0  # 180 BPM
+    beats = tuple(round(i * raw_step, 6) for i in range(19))
+    downbeats = tuple(beats[::3])
+    timing = TrackTiming(
+        track_key="waltz_fast",
+        bpm=180.0,
+        beats=beats,
+        downbeats=downbeats,
+        beats_per_bar=3,
+        is_playing=True,
+    )
+    grid, eff_bpm = BeatGrid.from_timing(
+        timing,
+        BpmBounds(min_bpm=65.0, max_bpm=130.0),
+        untracked_behavior=UNTRACKED_SILENT,
+        default_bpm=120.0,
+    )
+    assert grid is not None
+    assert eff_bpm == pytest.approx(90.0, abs=0.05)
+
+    events = grid.events_in_window(0.0, beats[-1] + 0.01, subdivision=1)
+    for db in downbeats:
+        matches = [e for e in events if abs(e.time_sec - db) < 0.002]
+        assert len(matches) == 1
+        assert matches[0].step_in_bar == 0
+
+    intervals = np.diff([e.time_sec for e in events])
+    assert float(np.min(intervals)) >= 0.9 * (2.0 / 3.0)
+
+
+def test_sleigh_bells_pack_bounds_cover_full_octave() -> None:
+    """Built-in sleigh_bells pack spans a full octave with a restrained eighth-note ceiling."""
+    pack = load_packs()["sleigh_bells"]
+    assert pack.bpm_bounds.max_bpm >= pack.bpm_bounds.min_bpm * 2.0
+    assert pack.bpm_bounds.max_bpm <= 130.0

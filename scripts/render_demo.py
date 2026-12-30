@@ -43,12 +43,10 @@ from beat_sfx.const import (  # noqa: E402
     ENGINE_SLEIGH_BELLS,
     ENGINE_THUNDER,
     LAYER_TYPE_SAMPLE,
-    MAX_BPM_FOLD_ITERATIONS,
     MS_PER_SECOND,
     SECONDS_PER_MINUTE,
 )
 from beat_sfx.models import (  # noqa: E402
-    BpmBounds,
     LayerDef,
     MusicalKey,
     PackDefinition,
@@ -56,6 +54,7 @@ from beat_sfx.models import (  # noqa: E402
 )
 from beat_sfx.music_theory import degree_to_hz, parse_musical_key  # noqa: E402
 from beat_sfx.packs import load_packs, load_wav_sample, write_wav_s16le  # noqa: E402
+from beat_sfx.scheduler import fold_bpm  # noqa: E402
 from beat_sfx.synth import (  # noqa: E402
     NoiseBedGenerator,
     render_drum_808,
@@ -82,21 +81,6 @@ class _RenderContext:
     sample_rate: int
     musical_key: MusicalKey | None
     rng: np.random.Generator
-
-
-def _fold_bpm(raw_bpm: float, bounds: BpmBounds) -> float:
-    """Fold ``raw_bpm`` by powers of two until it falls within ``bounds``."""
-    if raw_bpm <= 0.0 or not math.isfinite(raw_bpm):
-        return bounds.min_bpm
-    bpm = raw_bpm
-    for _ in range(MAX_BPM_FOLD_ITERATIONS):
-        if bpm < bounds.min_bpm:
-            bpm *= 2.0
-        elif bpm > bounds.max_bpm:
-            bpm *= 0.5
-        else:
-            break
-    return bpm
 
 
 def _pan_gains(pan: float) -> tuple[float, float]:
@@ -280,7 +264,7 @@ class DemoOptions:
 
 def render_pack_demo(pack: PackDefinition, options: DemoOptions) -> NDArray[np.float32]:
     """Render ``options.bars`` measures of ``pack`` into stereo float32 audio."""
-    effective_bpm = _fold_bpm(options.bpm, pack.bpm_bounds)
+    effective_bpm = fold_bpm(options.bpm, pack.bpm_bounds) or pack.bpm_bounds.min_bpm
     total_beats = max(1, options.bars) * _BEATS_PER_BAR
     beat_sec = SECONDS_PER_MINUTE / effective_bpm
     duration_sec = total_beats * beat_sec + _TAIL_PADDING_SEC
@@ -359,7 +343,7 @@ def main() -> int:
                 audio = _overlay_with_wav(audio, Path(args.mix_with), args.sample_rate)
             out_path = out_dir / f"{pack_id}.wav"
             write_wav_s16le(out_path, audio, args.sample_rate)
-            effective_bpm = _fold_bpm(args.bpm, pack.bpm_bounds)
+            effective_bpm = fold_bpm(args.bpm, pack.bpm_bounds) or pack.bpm_bounds.min_bpm
             print(
                 f"Wrote {out_path} ({pack.pack_id}, effective_bpm={effective_bpm:.1f}, "
                 f"key={key_text}, frames={audio.shape[0]}, sr={args.sample_rate})"
@@ -392,7 +376,7 @@ def main() -> int:
 
     out_path = Path(args.out)
     write_wav_s16le(out_path, audio, args.sample_rate)
-    effective_bpm = _fold_bpm(args.bpm, pack.bpm_bounds)
+    effective_bpm = fold_bpm(args.bpm, pack.bpm_bounds) or pack.bpm_bounds.min_bpm
     print(
         f"Wrote {out_path} ({pack.pack_id}, raw_bpm={args.bpm:.1f}, "
         f"effective_bpm={effective_bpm:.1f}, key={args.key or 'none'}, "

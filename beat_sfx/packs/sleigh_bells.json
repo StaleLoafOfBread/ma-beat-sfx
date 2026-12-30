@@ -3,7 +3,7 @@
   "id": "sleigh_bells",
   "name": "Sleigh Bells",
   "description": "Warm, resonant sleigh bells on eighth notes with accented beats 1 and 3.",
-  "bpm_bounds": { "min": 75, "max": 145 },
+  "bpm_bounds": { "min": 65, "max": 130 },
   "humanize_ms": 5,
   "layers": [
     {

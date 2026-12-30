@@ -6,6 +6,7 @@ import logging
 import math
 from bisect import bisect_right
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -179,13 +180,17 @@ def fold_bpm(raw_bpm: float | None, bounds: BpmBounds) -> float | None:
         return None
 
     bpm = raw_bpm
+    if bounds.min_bpm <= bpm <= bounds.max_bpm:
+        return bpm
+
+    factor = 2.0 if bpm < bounds.min_bpm else 0.5
     for _ in range(MAX_BPM_FOLD_ITERATIONS):
-        if bpm < bounds.min_bpm:
-            bpm *= 2.0
-        elif bpm > bounds.max_bpm:
-            bpm *= 0.5
-        else:
-            break
+        if bounds.min_bpm <= bpm <= bounds.max_bpm:
+            return bpm
+        if (factor > 1.0 and bpm > bounds.max_bpm) or (factor < 1.0 and bpm < bounds.min_bpm):
+            low, high = (bpm / factor, bpm) if factor > 1.0 else (bpm, bpm / factor)
+            return low if (bounds.min_bpm / low) <= (high / bounds.max_bpm) else high
+        bpm *= factor
     return bpm
 
 
@@ -265,21 +270,35 @@ class BeatGrid:
         :param default_bpm: Fallback BPM used when unanalyzed and fallback is enabled.
         """
         has_beats = _is_monotonic_beats(timing.beats)
-        raw_bpm = timing.bpm
-        if (raw_bpm is None or not math.isfinite(raw_bpm) or raw_bpm <= 0.0) and has_beats:
-            raw_bpm = _estimate_bpm_from_beats(timing.beats)
+        beats_bpm = _estimate_bpm_from_beats(timing.beats) if has_beats else None
+        raw_bpm = (
+            beats_bpm
+            if beats_bpm is not None and MIN_VALID_BPM <= beats_bpm <= MAX_VALID_BPM
+            else timing.bpm
+        )
 
         effective_bpm = fold_bpm(raw_bpm, bounds)
         beats_per_bar = timing.beats_per_bar or DEFAULT_BEATS_PER_BAR
 
         if effective_bpm is not None and has_beats:
             downbeats = tuple(sorted(d for d in timing.downbeats if math.isfinite(d)))
+            fold_power = (
+                round(math.log2(effective_bpm / beats_bpm))
+                if beats_bpm is not None and beats_bpm > 0.0
+                else 0
+            )
+            folded_beats = _fold_beats(timing.beats, downbeats, fold_power)
+            folded_bpb = (
+                _infer_folded_beats_per_bar(folded_beats, downbeats, beats_per_bar)
+                if fold_power != 0
+                else beats_per_bar
+            )
             return (
                 cls(
                     effective_bpm=effective_bpm,
-                    beats=timing.beats,
+                    beats=folded_beats,
                     downbeats=downbeats,
-                    beats_per_bar=beats_per_bar,
+                    beats_per_bar=folded_bpb,
                 ),
                 effective_bpm,
             )
@@ -461,6 +480,93 @@ def _estimate_bpm_from_beats(beats: tuple[float, ...]) -> float | None:
     if median_sec <= 0.0:
         return None
     return SECONDS_PER_MINUTE / median_sec
+
+
+def _thin_beats(
+    beats: tuple[float, ...], downbeats: tuple[float, ...], stride: int
+) -> tuple[float, ...]:
+    """
+    Thin tracked beats by ``stride`` while staying anchored to analyzed downbeats.
+
+    :param beats: Monotonic beat timestamps in seconds.
+    :param downbeats: Sorted finite downbeat timestamps in seconds.
+    :param stride: Positive integer step between kept beats.
+    """
+    if stride <= 1 or len(beats) <= 1:
+        return beats
+    db_indices = [idx for idx, ts in enumerate(beats) if _is_near_downbeat(ts, downbeats)]
+    if not db_indices:
+        return beats[::stride]
+
+    kept_indices: list[int] = [
+        idx for idx in range(db_indices[0]) if (db_indices[0] - idx) % stride == 0
+    ]
+    for d0, d1 in pairwise(db_indices):
+        kept_indices.append(d0)
+        idx = d0 + stride
+        while idx + stride <= d1:
+            kept_indices.append(idx)
+            idx += stride
+    kept_indices.extend(range(db_indices[-1], len(beats), stride))
+    return tuple(beats[i] for i in kept_indices)
+
+
+def _subdivide_beats(beats: tuple[float, ...], factor: int) -> tuple[float, ...]:
+    """
+    Subdivide each tracked beat interval evenly by ``factor`` for half-time folding.
+
+    :param beats: Monotonic beat timestamps in seconds.
+    :param factor: Positive integer subdivision count per beat interval.
+    """
+    if factor <= 1 or len(beats) < 2:
+        return beats
+    expanded: list[float] = []
+    for i in range(len(beats) - 1):
+        t0, t1 = beats[i], beats[i + 1]
+        span = t1 - t0
+        expanded.extend(t0 + (span * k) / factor for k in range(factor))
+    expanded.append(beats[-1])
+    return tuple(expanded)
+
+
+def _fold_beats(
+    beats: tuple[float, ...], downbeats: tuple[float, ...], fold_power: int
+) -> tuple[float, ...]:
+    """
+    Fold tracked beats by ``2 ** fold_power`` to match the folded pack BPM.
+
+    :param beats: Monotonic beat timestamps in seconds.
+    :param downbeats: Sorted finite downbeat timestamps in seconds.
+    :param fold_power: Integer power-of-two shift (negative thins, positive subdivides).
+    """
+    if fold_power < 0:
+        return _thin_beats(beats, downbeats, 2 ** (-fold_power))
+    if fold_power > 0:
+        return _subdivide_beats(beats, 2**fold_power)
+    return beats
+
+
+def _infer_folded_beats_per_bar(
+    beats: tuple[float, ...], downbeats: tuple[float, ...], fallback: int
+) -> int:
+    """
+    Infer beats per bar from the median count of folded beats between downbeats.
+
+    :param beats: Folded monotonic beat timestamps in seconds.
+    :param downbeats: Sorted finite downbeat timestamps in seconds.
+    :param fallback: Default beats per bar when downbeats cannot determine bar length.
+    """
+    db_indices = [idx for idx, ts in enumerate(beats) if _is_near_downbeat(ts, downbeats)]
+    if len(db_indices) < 2:
+        return fallback
+    spans = [
+        db_indices[i + 1] - db_indices[i]
+        for i in range(len(db_indices) - 1)
+        if db_indices[i + 1] > db_indices[i]
+    ]
+    if not spans:
+        return fallback
+    return max(1, round(float(np.median(np.asarray(spans, dtype=np.float64)))))
 
 
 def build_voice_bank(
