@@ -26,13 +26,6 @@ CONF_ENABLE_VOCAL_DUCKING: Final[str] = "enable_vocal_ducking"
 CONF_ENABLE_ADAPTIVE_DENSITY: Final[str] = "enable_adaptive_density"
 CONF_ENABLE_TONE_MATCH: Final[str] = "enable_tone_match"
 CONF_ENABLE_HUMANIZATION: Final[str] = "enable_humanization"
-CONF_ANALYSIS_PREFETCH: Final[str] = "analysis_prefetch"
-
-PREFETCH_OFF: Final[str] = "off"
-PREFETCH_NEXT: Final[str] = "next"
-PREFETCH_ENDLESS: Final[str] = "endless"
-DEFAULT_ANALYSIS_PREFETCH: Final[str] = PREFETCH_NEXT
-PREFETCH_PACING_SEC: Final[float] = 0.5
 
 UNTRACKED_SILENT: Final[str] = "silent"
 UNTRACKED_DEFAULT_BPM: Final[str] = "default_bpm"
@@ -185,6 +178,13 @@ SLEIGH_WARM_SOUND_DECAY_44K: Final[float] = 0.985
 SLEIGH_WARM_VARY_FACTOR: Final[float] = 0.018
 SLEIGH_WARM_NUM_BELLS_MIN: Final[float] = 16.0
 SLEIGH_WARM_NUM_BELLS_MAX: Final[float] = 28.0
+SLEIGH_WARM_FAST_WEIGHT: Final[float] = 0.58
+SLEIGH_WARM_TAIL_WEIGHT: Final[float] = 0.42
+SLEIGH_WARM_FAST_DECAY_SEC: Final[float] = 0.028
+SLEIGH_WARM_TAIL_DECAY_SEC: Final[float] = 0.145
+SLEIGH_PEAK_RMS_WINDOW_MS: Final[float] = 10.0
+SLEIGH_PEAK_SEARCH_BEFORE_MS: Final[float] = 10.0
+SLEIGH_PEAK_SEARCH_AFTER_MS: Final[float] = 35.0
 
 # FM bell and classic percussion presets.
 DEFAULT_FM_FREQ_HZ: Final[float] = 523.25
@@ -271,10 +271,6 @@ SAMPLE_AUTO_ANCHOR_RMS_MS: Final[float] = 6.0
 ANALYSIS_RETRY_INTERVAL_SEC: Final[float] = 1.5
 ANALYSIS_SLOW_RETRY_INTERVAL_SEC: Final[float] = 5.0
 ANALYSIS_MAX_RETRIES: Final[int] = 20
-PREFETCH_CHUNK_PACE_SEC: Final[float] = 0.02
-PREFETCH_TRACK_TIMEOUT_SEC: Final[float] = 180.0
-PREFETCH_RATE_LIMIT_COOLDOWN_SEC: Final[float] = 300.0
-PREFETCH_DEFAULT_SAMPLE_RATE: Final[int] = 44100
 MIN_VALID_BPM: Final[float] = 1.0
 MAX_VALID_BPM: Final[float] = 400.0
 DEFAULT_BEATS_PER_BAR: Final[int] = 4

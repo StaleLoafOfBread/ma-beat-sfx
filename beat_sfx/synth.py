@@ -60,6 +60,9 @@ from .const import (
     REED_KEY_SYNC_MIN_HZ,
     SLEIGH_MAX_TEMPO_SCALE,
     SLEIGH_MIN_TEMPO_SCALE,
+    SLEIGH_PEAK_RMS_WINDOW_MS,
+    SLEIGH_PEAK_SEARCH_AFTER_MS,
+    SLEIGH_PEAK_SEARCH_BEFORE_MS,
     SLEIGH_PHISEM_COLLISION_SCALE,
     SLEIGH_PHISEM_FREQUENCIES_HZ,
     SLEIGH_PHISEM_GAINS,
@@ -70,12 +73,16 @@ from .const import (
     SLEIGH_PHISEM_SOUND_DECAY_44K,
     SLEIGH_PHISEM_VARY_FACTOR,
     SLEIGH_REFERENCE_BPM,
+    SLEIGH_WARM_FAST_DECAY_SEC,
+    SLEIGH_WARM_FAST_WEIGHT,
     SLEIGH_WARM_FREQUENCIES_HZ,
     SLEIGH_WARM_GAINS,
     SLEIGH_WARM_NUM_BELLS_MAX,
     SLEIGH_WARM_NUM_BELLS_MIN,
     SLEIGH_WARM_RADIUS_44K,
     SLEIGH_WARM_SOUND_DECAY_44K,
+    SLEIGH_WARM_TAIL_DECAY_SEC,
+    SLEIGH_WARM_TAIL_WEIGHT,
     SLEIGH_WARM_VARY_FACTOR,
     WOODBLOCK_DECAY_MS,
     WOODBLOCK_DEFAULT_FREQ_HZ,
@@ -231,6 +238,37 @@ def _phisem_resonate(  # noqa: PLR0913
     return eq.astype(np.float32)
 
 
+def _detect_sleigh_peak_anchor(
+    samples: NDArray[np.float32],
+    sample_rate: int,
+    nominal_anchor: int,
+) -> int:
+    """
+    Locate the true sliding-RMS peak near ``nominal_anchor`` for a rendered sleigh-bell hit.
+
+    :param samples: Normalized mono float32 sleigh-bell audio.
+    :param sample_rate: Sample rate in Hz.
+    :param nominal_anchor: Pre-shake ramp end offset in samples.
+    """
+    if samples.size == 0 or sample_rate <= 0:
+        return nominal_anchor
+    window = max(1, _ms_to_samples(SLEIGH_PEAK_RMS_WINDOW_MS, sample_rate))
+    sq = samples.astype(np.float64) ** 2
+    kernel = np.ones(window, dtype=np.float64) / float(window)
+    rms = np.sqrt(np.convolve(sq, kernel, mode="same"))
+    lo = max(1, nominal_anchor - _ms_to_samples(SLEIGH_PEAK_SEARCH_BEFORE_MS, sample_rate))
+    hi = min(
+        samples.size,
+        nominal_anchor + _ms_to_samples(SLEIGH_PEAK_SEARCH_AFTER_MS, sample_rate) + 1,
+    )
+    if hi <= lo:
+        return nominal_anchor
+    rel_peak = int(np.argmax(rms[lo:hi]))
+    if float(rms[lo + rel_peak]) <= _MIN_EPS:
+        return nominal_anchor
+    return lo + rel_peak
+
+
 def render_sleigh_bells(
     sample_rate: int,
     accent: float = 1.0,
@@ -280,7 +318,12 @@ def render_sleigh_bells(
     is_warm = str(cfg.get("preset", "")).lower() == "warm"
     if is_warm:
         # Two-stage decay: sharp initial drop (-6 dB in ~25 ms) into a long airy shimmer tail.
-        energy[pre_samples:] = 0.58 * np.exp(-post_t / 0.028) + 0.42 * np.exp(-post_t / 0.145)
+        decay_scale = min(1.0, scale)
+        fast_decay_sec = SLEIGH_WARM_FAST_DECAY_SEC * decay_scale
+        tail_decay_sec = SLEIGH_WARM_TAIL_DECAY_SEC * decay_scale
+        energy[pre_samples:] = SLEIGH_WARM_FAST_WEIGHT * np.exp(
+            -post_t / fast_decay_sec
+        ) + SLEIGH_WARM_TAIL_WEIGHT * np.exp(-post_t / tail_decay_sec)
         num_bells = (
             SLEIGH_WARM_NUM_BELLS_MIN
             + (SLEIGH_WARM_NUM_BELLS_MAX - SLEIGH_WARM_NUM_BELLS_MIN) * level
@@ -315,10 +358,12 @@ def render_sleigh_bells(
     rendered[-fade_len:] *= np.linspace(1.0, 0.0, fade_len, dtype=np.float32)
 
     target_peak = NORMALIZATION_CEILING * (0.42 + 0.58 * level)
+    normalized = _normalize(rendered, target_peak)
+    anchor_offset = _detect_sleigh_peak_anchor(normalized, sample_rate, pre_samples)
     return RenderBuffer(
-        samples=_normalize(rendered, target_peak),
+        samples=normalized,
         sample_rate=sample_rate,
-        anchor_offset_samples=pre_samples,
+        anchor_offset_samples=anchor_offset,
     )
 
 

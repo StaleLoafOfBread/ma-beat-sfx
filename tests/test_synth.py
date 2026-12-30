@@ -178,3 +178,67 @@ def test_formant_reed_engine_and_parameter_shaping() -> None:
     )
     assert np.all(np.isfinite(keyed.samples))
     assert float(np.max(np.abs(keyed.samples))) <= 1.0
+
+
+def test_sleigh_bells_warm_decay_tightens_at_faster_tempo() -> None:
+    """Warm sleigh bells decay faster at higher BPM so rapid shakes stay articulate."""
+    base_params = {
+        "preset": "warm",
+        "shake_ms": 95,
+        "pre_shake_ms": 46,
+        "tail_ms": 340,
+        "brightness": 0.62,
+    }
+    buf_120 = render_sleigh_bells(
+        SAMPLE_RATE,
+        accent=1.0,
+        params={**base_params, "bpm": 120.0},
+        rng=np.random.default_rng(42),
+    )
+    buf_160 = render_sleigh_bells(
+        SAMPLE_RATE,
+        accent=1.0,
+        params={**base_params, "bpm": 160.0},
+        rng=np.random.default_rng(42),
+    )
+
+    def _tail_ratio(buf_samples: np.ndarray, anchor: int) -> float:
+        half_win = round(0.010 * SAMPLE_RATE)
+        peak_seg = buf_samples[max(0, anchor - half_win) : anchor + half_win].astype(np.float64)
+        tail_start = anchor + round(0.100 * SAMPLE_RATE)
+        tail_end = anchor + round(0.220 * SAMPLE_RATE)
+        tail_seg = buf_samples[tail_start:tail_end].astype(np.float64)
+        peak_rms = float(np.sqrt(np.mean(peak_seg**2)))
+        tail_rms = float(np.sqrt(np.mean(tail_seg**2)))
+        return tail_rms / (peak_rms + 1e-12)
+
+    assert _tail_ratio(buf_160.samples, buf_160.anchor_offset_samples) < _tail_ratio(
+        buf_120.samples, buf_120.anchor_offset_samples
+    )
+
+
+def test_sleigh_bells_anchor_tracks_true_rms_peak() -> None:
+    """Every warm sleigh-bell hit anchors within 2 ms of its measured 10 ms RMS peak."""
+    params = {
+        "preset": "warm",
+        "shake_ms": 95,
+        "pre_shake_ms": 46,
+        "tail_ms": 340,
+        "brightness": 0.62,
+        "bpm": 120.0,
+    }
+    pool = render_sleigh_bell_pool(
+        SAMPLE_RATE, count=20, accent=1.0, params=params, rng=np.random.default_rng(7)
+    )
+    win = round(0.010 * SAMPLE_RATE)
+    kernel = np.ones(win, dtype=np.float64) / float(win)
+    before = round(0.010 * SAMPLE_RATE)
+    after = round(0.035 * SAMPLE_RATE)
+    for buf in pool:
+        sq = buf.samples.astype(np.float64) ** 2
+        rms = np.sqrt(np.convolve(sq, kernel, mode="same"))
+        lo = max(1, buf.anchor_offset_samples - before)
+        hi = min(buf.samples.size, buf.anchor_offset_samples + after + 1)
+        peak_idx = lo + int(np.argmax(rms[lo:hi]))
+        lag_ms = abs(peak_idx - buf.anchor_offset_samples) / SAMPLE_RATE * 1000.0
+        assert lag_ms <= 2.0
