@@ -3,14 +3,16 @@ Beat SFX music provider for Music Assistant.
 
 Generates real-time, BPM-synced (and optionally key-matched) rhythmic audio overlays
 locally using pure-NumPy synthesis and optional user-supplied WAV sample packs.
-Overlays are served over a live local HTTP RIFF/WAV stream registered on the Music
-Assistant streamserver because queue overlays accept ``StreamType.HTTP`` and
-``StreamType.LOCAL_FILE`` rather than ``StreamType.CUSTOM``.
+On Music Assistant 2.12.0b4+, overlays stream unpaced raw PCM via ``StreamType.CUSTOM``
+with per-queue ``streamdetails.queue_id`` isolation. On Music Assistant 2.11.x and
+earlier 2.12 betas, overlays automatically fall back to a live local HTTP RIFF/WAV
+stream registered on the Music Assistant streamserver.
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import suppress
@@ -34,6 +36,7 @@ from music_assistant_models.errors import MediaNotFoundError
 from music_assistant_models.media_items import AudioFormat, ProviderMapping, SoundEffect
 from music_assistant_models.streamdetails import StreamDetails
 
+from music_assistant.helpers import ffmpeg as ffmpeg_helper
 from music_assistant.models.music_provider import MusicProvider
 
 from .const import (
@@ -66,8 +69,12 @@ from .const import (
     DEFAULT_PHASE_OFFSET_MS,
     DEFAULT_SAMPLE_RATE,
     DEFAULT_UNTRACKED_BEHAVIOR,
+    LIVE_OVERLAY_MIN_BETA,
+    LIVE_OVERLAY_MIN_MAJOR,
+    LIVE_OVERLAY_MIN_MINOR,
     MASTER_GAIN_RANGE_PCT,
     PHASE_OFFSET_RANGE_MS,
+    SERVER_VERSION_PATTERN,
     SESSION_IDLE_GRACE_SEC,
     STREAM_ROUTE_PREFIX,
     UNTRACKED_DEFAULT_BPM,
@@ -96,6 +103,30 @@ SUPPORTED_FEATURES = {
 }
 
 _MAX_ANALYSIS_CACHE_ENTRIES = 256
+_SERVER_VERSION_RE = re.compile(SERVER_VERSION_PATTERN)
+
+
+def _version_supports_live_overlay(version: str) -> bool:
+    """Return True when ``version`` is Music Assistant 2.12.0b4 or newer (non-dev)."""
+    match = _SERVER_VERSION_RE.match(version.strip())
+    if match is None:
+        return False
+    major, minor, patch = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    pre_kind, pre_num, dev_tag = match.group(4), match.group(5), match.group(6)
+    min_line = (LIVE_OVERLAY_MIN_MAJOR, LIVE_OVERLAY_MIN_MINOR)
+    if (major, minor) > min_line:
+        return True
+    # Dev builds rely on feature detection because early 2.12 dev tags lacked LiveOverlay.
+    if (major, minor) < min_line or dev_tag is not None:
+        return False
+    if patch > 0 or pre_kind is None or pre_kind == "rc":
+        return True
+    return pre_kind == "b" and pre_num is not None and int(pre_num) >= LIVE_OVERLAY_MIN_BETA
+
+
+def _server_supports_live_overlay(version: str = "") -> bool:
+    """Return True when the running Music Assistant server supports live PCM overlays."""
+    return hasattr(ffmpeg_helper, "LiveOverlay") or _version_supports_live_overlay(version)
 
 
 async def setup(
@@ -123,6 +154,7 @@ class BeatSfxProvider(MusicProvider):
     _active_sessions: set[OverlayStreamSession]
     _warned_flow_mode_queues: set[str]
     _warned_multi_queue_packs: set[str]
+    _use_live_overlay: bool
 
     @property
     def is_streaming_provider(self) -> bool:
@@ -224,6 +256,7 @@ class BeatSfxProvider(MusicProvider):
         self._active_sessions = set()
         self._warned_flow_mode_queues = set()
         self._warned_multi_queue_packs = set()
+        self._use_live_overlay = _server_supports_live_overlay(getattr(self.mass, "version", ""))
 
     async def loaded_in_mass(self) -> None:
         """Subscribe to queue events and register live WAV stream routes."""
@@ -245,14 +278,15 @@ class BeatSfxProvider(MusicProvider):
                 ),
             )
         )
-        for pack_id in self._packs:
-            route_path = f"{STREAM_ROUTE_PREFIX}/{pack_id}.wav"
-            unregister = self.mass.streams.register_dynamic_route(
-                route_path,
-                partial(self._handle_stream_request, pack_id),
-                method="GET",
-            )
-            self._unregister_handles.append(unregister)
+        if not self._use_live_overlay:
+            for pack_id in self._packs:
+                route_path = f"{STREAM_ROUTE_PREFIX}/{pack_id}.wav"
+                unregister = self.mass.streams.register_dynamic_route(
+                    route_path,
+                    partial(self._handle_stream_request, pack_id),
+                    method="GET",
+                )
+                self._unregister_handles.append(unregister)
 
     async def unload(self, is_removed: bool = False) -> None:  # noqa: FBT001, FBT002
         """
@@ -302,7 +336,10 @@ class BeatSfxProvider(MusicProvider):
         self, item_id: str, media_type: MediaType = MediaType.TRACK
     ) -> StreamDetails:
         """
-        Return live HTTP WAV stream details for the given sound pack.
+        Return fresh stream details for the given sound pack on every call.
+
+        Always constructs a new :class:`StreamDetails` instance because Music Assistant
+        assigns ``streamdetails.queue_id`` per queue for live overlays.
 
         :param item_id: Sound pack identifier.
         :param media_type: Requested media type (expects ``MediaType.SOUND_EFFECT``).
@@ -311,6 +348,16 @@ class BeatSfxProvider(MusicProvider):
         _ = media_type
         if item_id not in self._packs:
             raise MediaNotFoundError(f"Unknown sound effect: {item_id}")
+        if self._use_live_overlay:
+            return StreamDetails(
+                provider=self.instance_id,
+                item_id=item_id,
+                audio_format=self._pcm_audio_format(),
+                media_type=MediaType.SOUND_EFFECT,
+                stream_type=StreamType.CUSTOM,
+                allow_seek=False,
+                can_seek=False,
+            )
         parsed = urlsplit(self.mass.streams.base_url)
         stream_base = (
             f"{parsed.scheme or 'http'}://127.0.0.1:{parsed.port}"
@@ -320,7 +367,7 @@ class BeatSfxProvider(MusicProvider):
         return StreamDetails(
             provider=self.instance_id,
             item_id=item_id,
-            audio_format=self._audio_format(),
+            audio_format=self._wav_audio_format(),
             media_type=MediaType.SOUND_EFFECT,
             stream_type=StreamType.HTTP,
             path=f"{stream_base}{STREAM_ROUTE_PREFIX}/{item_id}.wav",
@@ -328,8 +375,53 @@ class BeatSfxProvider(MusicProvider):
             can_seek=False,
         )
 
-    def _audio_format(self) -> AudioFormat:
-        """Return the PCM WAV format served by the live overlay route."""
+    async def get_audio_stream(
+        self, streamdetails: StreamDetails, seek_position: int = 0
+    ) -> AsyncGenerator[bytes]:
+        """
+        Yield unpaced raw stereo S16LE PCM for a live ``StreamType.CUSTOM`` overlay.
+
+        :param streamdetails: Stream details returned by :meth:`get_stream_details`, with
+            ``queue_id`` populated by Music Assistant for the target queue.
+        :param seek_position: Ignored because live overlays align to the queue clock.
+        :raises MediaNotFoundError: When the pack ID is unknown.
+        """
+        _ = seek_position
+        pack_id = streamdetails.item_id
+        pack = self._packs.get(pack_id)
+        if pack is None:
+            raise MediaNotFoundError(f"Unknown sound effect: {pack_id}")
+
+        queue_id = streamdetails.queue_id
+        session = OverlayStreamSession(
+            pack=pack,
+            config_provider=self._scheduler_config,
+            timing_provider=partial(self._resolve_timing, pack_id, queue_id),
+            pace_realtime=False,
+            queue_id=queue_id,
+        )
+        matched = self._resolve_queue(pack_id, queue_id)
+        if matched is not None and matched.state != PlaybackState.IDLE:
+            session.mark_queue_active()
+        self._active_sessions.add(session)
+        try:
+            async for chunk in session.iter_pcm_chunks():
+                yield chunk
+        finally:
+            self._active_sessions.discard(session)
+            await session.close()
+
+    def _pcm_audio_format(self) -> AudioFormat:
+        """Return the raw PCM format yielded by live ``StreamType.CUSTOM`` overlays."""
+        return AudioFormat(
+            content_type=ContentType.PCM_S16LE,
+            sample_rate=DEFAULT_SAMPLE_RATE,
+            bit_depth=DEFAULT_BIT_DEPTH,
+            channels=DEFAULT_CHANNELS,
+        )
+
+    def _wav_audio_format(self) -> AudioFormat:
+        """Return the PCM WAV format served by the legacy HTTP overlay route."""
         return AudioFormat(
             content_type=ContentType.WAV,
             sample_rate=DEFAULT_SAMPLE_RATE,
@@ -340,6 +432,9 @@ class BeatSfxProvider(MusicProvider):
     def _build_sound_effect(self, pack: PackDefinition) -> SoundEffect:
         """Create a :class:`SoundEffect` item representing a sound pack."""
         display_name = pack.name if pack.name.startswith("BeatSFX: ") else f"BeatSFX: {pack.name}"
+        audio_format = (
+            self._pcm_audio_format() if self._use_live_overlay else self._wav_audio_format()
+        )
         item = SoundEffect(
             item_id=pack.pack_id,
             provider=self.instance_id,
@@ -350,7 +445,7 @@ class BeatSfxProvider(MusicProvider):
                     item_id=pack.pack_id,
                     provider_domain=self.domain,
                     provider_instance=self.instance_id,
-                    audio_format=self._audio_format(),
+                    audio_format=audio_format,
                 )
             },
         )
@@ -400,9 +495,12 @@ class BeatSfxProvider(MusicProvider):
         )
 
     def _close_orphaned_sessions(self) -> None:
-        """Close active stream sessions whose queue went idle, switched packs, or stopped using us."""
+        """Close legacy HTTP sessions whose queue went idle, switched packs, or stopped using us."""
         now = time.monotonic()
         for session in list(self._active_sessions):
+            # Music Assistant closes live CUSTOM overlay generators directly on stop, seek, or error.
+            if session.queue_id is not None:
+                continue
             matched = self._find_matching_queue(session.pack_id)
             if matched is None:
                 self._active_sessions.discard(session)
@@ -569,18 +667,25 @@ class BeatSfxProvider(MusicProvider):
             )
         return playing_matches[0] if playing_matches else fallback
 
+    def _resolve_queue(self, pack_id: str, queue_id: str | None) -> PlayerQueue | None:
+        """Resolve the target queue directly by ID for live overlays, or by pack fallback."""
+        if queue_id is not None:
+            return self.mass.player_queues.get(queue_id)
+        return self._find_matching_queue(pack_id)
+
     def _resolve_flow_stream_position(
         self,
         queue: PlayerQueue,
         item: QueueItem,
         stream_time_sec: float,
         playback_speed: float,
-    ) -> tuple[QueueItem, float] | None:
-        """Resolve active queue item and elapsed seconds from the flow-mode stream log."""
+    ) -> tuple[QueueItem, float, bool] | None:
+        """Resolve active queue item, elapsed seconds, and running flag from flow stream log."""
         pq_data = self.mass.player_queues.queue_data_or_none(queue.queue_id)
         flow_log = getattr(pq_data, "flow_mode_stream_log", None)
         if not flow_log:
             return None
+        flow_log_running = bool(getattr(flow_log, "running", True))
         cumulative = 0.0
         chosen_start = 0.0
         chosen = flow_log[-1]
@@ -601,13 +706,16 @@ class BeatSfxProvider(MusicProvider):
             float(chosen.seek_position or 0.0)
             + max(0.0, stream_time_sec - chosen_start) * playback_speed
         )
-        return (resolved_item if resolved_item is not None else item), elapsed_sec
+        return (resolved_item if resolved_item is not None else item), elapsed_sec, flow_log_running
 
-    def _resolve_timing_for_pack(
-        self, pack_id: str, stream_time_sec: float | None = None
+    def _resolve_timing(
+        self,
+        pack_id: str,
+        queue_id: str | None = None,
+        stream_time_sec: float | None = None,
     ) -> TrackTiming:
-        """Build a live :class:`TrackTiming` snapshot for ``pack_id``."""
-        queue = self._find_matching_queue(pack_id)
+        """Build a live :class:`TrackTiming` snapshot for ``pack_id`` and optional ``queue_id``."""
+        queue = self._resolve_queue(pack_id, queue_id)
         if queue is None or queue.current_item is None:
             return TrackTiming(track_key="", is_playing=False)
         self._check_queue_prerequisites(queue)
@@ -621,12 +729,18 @@ class BeatSfxProvider(MusicProvider):
 
         # Lock directly to the flow stream's sample timeline when available so Sendspin/FFmpeg
         # buffering ahead of wallclock never desyncs overlay beats from the main audio in amix.
+        flow_log_running = False
         if stream_time_sec is not None:
             flow_pos = self._resolve_flow_stream_position(
                 queue, item, stream_time_sec, playback_speed
             )
             if flow_pos is not None:
-                item, elapsed_sec = flow_pos
+                item, elapsed_sec, flow_log_running = flow_pos
+
+        # Keep live CUSTOM overlays active while an unpaced flow stream pre-buffers before PLAYING.
+        is_playing = queue.state == PlaybackState.PLAYING or (
+            queue_id is not None and flow_log_running
+        )
 
         self._ensure_analysis_requested(item)
 
@@ -642,7 +756,7 @@ class BeatSfxProvider(MusicProvider):
             return TrackTiming(
                 track_key=track_key,
                 elapsed_sec=elapsed_sec,
-                is_playing=queue.state == PlaybackState.PLAYING,
+                is_playing=is_playing,
                 playback_speed=playback_speed,
             )
 
@@ -664,7 +778,7 @@ class BeatSfxProvider(MusicProvider):
             beats_per_bar=analysis.beats_per_bar,
             musical_key=parse_musical_key(analysis.key, analysis.mode),
             elapsed_sec=elapsed_sec,
-            is_playing=queue.state == PlaybackState.PLAYING,
+            is_playing=is_playing,
             playback_speed=playback_speed,
             dynamics=dynamics,
         )
@@ -695,7 +809,7 @@ class BeatSfxProvider(MusicProvider):
         session = OverlayStreamSession(
             pack=pack,
             config_provider=self._scheduler_config,
-            timing_provider=partial(self._resolve_timing_for_pack, pack_id),
+            timing_provider=partial(self._resolve_timing, pack_id, None),
         )
         matched = self._find_matching_queue(pack_id)
         if matched is not None and matched.state != PlaybackState.IDLE:

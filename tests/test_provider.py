@@ -6,9 +6,11 @@ import asyncio
 import logging
 import time
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+import pytest
 from music_assistant_models.enums import (
+    ContentType,
     MediaType,
     PlaybackState,
     ProviderTier,
@@ -17,7 +19,13 @@ from music_assistant_models.enums import (
 )
 from music_assistant_models.media_items import SoundEffect
 
-from beat_sfx.const import SESSION_IDLE_GRACE_SEC
+import beat_sfx as beat_sfx_mod
+from beat_sfx.const import (
+    DEFAULT_BIT_DEPTH,
+    DEFAULT_CHANNELS,
+    DEFAULT_SAMPLE_RATE,
+    SESSION_IDLE_GRACE_SEC,
+)
 from beat_sfx.models import TrackTiming
 from beat_sfx.packs import load_packs
 from beat_sfx.scheduler import SchedulerConfig
@@ -25,9 +33,6 @@ from beat_sfx.stream import OverlayStreamSession
 from music_assistant.mass import MusicAssistant
 from music_assistant.models.music_provider import MusicProvider
 from tests import DOMAIN
-
-if TYPE_CHECKING:
-    import pytest
 
 EXPECTED_PACKS = {
     "sleigh_bells",
@@ -40,8 +45,11 @@ async def test_provider_loads(mass: MusicAssistant) -> None:
     assert mass.get_provider_manifest(DOMAIN).tier == ProviderTier.COMMUNITY
 
 
-async def test_sound_effects_and_http_stream(mass: MusicAssistant) -> None:
+async def test_sound_effects_and_http_stream(
+    mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Loaded provider lists all built-in packs and serves a live WAV HTTP overlay stream."""
+    monkeypatch.setattr(beat_sfx_mod, "_server_supports_live_overlay", lambda _version="": False)
     step = await mass.config.setup_provider(DOMAIN)
     assert step.result is not None
     provider = mass.get_provider(step.result["instance_id"])
@@ -68,6 +76,148 @@ async def test_sound_effects_and_http_stream(mass: MusicAssistant) -> None:
         assert data[8:12] == b"WAVE"
         pcm_chunk = await response.content.readany()
         assert len(pcm_chunk) > 0
+
+    await provider.unload()
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        ("2.11.3", False),
+        ("2.12.0b3", False),
+        ("2.12.0.dev2026122903", False),
+        ("2.12.0a1", False),
+        ("2.12.0b4", True),
+        ("2.12.0rc1", True),
+        ("2.12.0", True),
+        ("2.12.1", True),
+        ("2.13.0", True),
+        ("3.0.0", True),
+        ("0.0.0", False),
+    ],
+)
+def test_version_supports_live_overlay(version: str, *, expected: bool) -> None:
+    """Version check enables live CUSTOM overlays from Music Assistant 2.12.0b4 onward."""
+    assert beat_sfx_mod._version_supports_live_overlay(version) is expected  # noqa: SLF001
+
+
+def _make_live_overlay_queue(
+    queue_id: str,
+    display_name: str,
+    provider_id: str,
+    track_id: str,
+    now: float,
+) -> SimpleNamespace:
+    """Build a mock playing queue configured with the ``sleigh_bells`` overlay."""
+    item = SimpleNamespace(
+        queue_item_id=f"qi_{queue_id}",
+        duration=120.0,
+        streamdetails=SimpleNamespace(
+            item_id=track_id, provider="fake_prov", media_type=MediaType.TRACK
+        ),
+        media_item=None,
+    )
+    return SimpleNamespace(
+        queue_id=queue_id,
+        display_name=display_name,
+        state=PlaybackState.PLAYING,
+        flow_mode=True,
+        overlay_enabled=True,
+        overlay_source=SimpleNamespace(provider=provider_id, item_id="sleigh_bells"),
+        current_item=item,
+        elapsed_time=0.0,
+        elapsed_time_last_updated=now,
+        playback_speed=1.0,
+    )
+
+
+async def test_sound_effects_and_live_custom_stream(
+    mass: MusicAssistant,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Live CUSTOM overlays isolate queues by queue_id and preserve leading silence."""
+    monkeypatch.setattr(beat_sfx_mod, "_server_supports_live_overlay", lambda _version="": True)
+    step = await mass.config.setup_provider(DOMAIN)
+    assert step.result is not None
+    provider = mass.get_provider(step.result["instance_id"])
+    assert isinstance(provider, MusicProvider)
+    beat_sfx_prov: Any = provider
+
+    details_a = await provider.get_stream_details("sleigh_bells", MediaType.SOUND_EFFECT)
+    details_b = await provider.get_stream_details("sleigh_bells", MediaType.SOUND_EFFECT)
+    assert details_a is not details_b
+    for details in (details_a, details_b):
+        assert details.stream_type == StreamType.CUSTOM
+        assert details.audio_format.content_type == ContentType.PCM_S16LE
+        assert (
+            details.audio_format.sample_rate,
+            details.audio_format.bit_depth,
+            details.audio_format.channels,
+        ) == (DEFAULT_SAMPLE_RATE, DEFAULT_BIT_DEPTH, DEFAULT_CHANNELS)
+        assert not details.allow_seek
+        assert not details.can_seek
+
+    # Legacy HTTP WAV route must not be registered when using live CUSTOM overlays.
+    async with mass.http_session.get(
+        f"{mass.streams.base_url}/beat_sfx/stream/sleigh_bells.wav"
+    ) as response:
+        assert response.status == 404
+
+    now = time.time()
+    queue_a = _make_live_overlay_queue("room_a", "Room A", provider.instance_id, "track_a", now)
+    queue_b = _make_live_overlay_queue("room_b", "Room B", provider.instance_id, "track_b", now)
+    queues = {"room_a": queue_a, "room_b": queue_b}
+    monkeypatch.setattr(mass.player_queues, "get", queues.get)
+    monkeypatch.setattr(mass.player_queues, "all", lambda: list(queues.values()))
+    beat_sfx_prov._analysis_cache["fake_prov:track_a"] = SimpleNamespace(  # noqa: SLF001
+        bpm=120.0,
+        beats=[0.0, 0.5, 1.0, 1.5],
+        downbeats=[0.0],
+        beats_per_bar=4,
+        key=None,
+        mode=None,
+        duration=120.0,
+        loudness_integrated=None,
+        rms_energy=None,
+        vocal_activity=None,
+        band_rms_low=None,
+        band_rms_high=None,
+        spectral_centroid=None,
+    )
+
+    details_a.queue_id = "room_a"
+    details_b.queue_id = "room_b"
+    gen_a = provider.get_audio_stream(details_a)
+    gen_b = provider.get_audio_stream(details_b)
+
+    with caplog.at_level(logging.WARNING):
+        chunk_b_first = await anext(gen_b)
+        chunk_a_chunks = [await anext(gen_a) for _ in range(8)]
+        chunk_b_second = await anext(gen_b)
+
+    # Room B has no beat analysis, so leading silence must stay exact zeros without header or gate.
+    assert not chunk_b_first.startswith(b"RIFF")
+    assert chunk_b_first == bytes(len(chunk_b_first))
+    assert chunk_b_second == bytes(len(chunk_b_second))
+    # Room A uses the same pack and must still produce non-zero beat-synced audio.
+    assert any(any(chunk) for chunk in chunk_a_chunks)
+    assert not any("distinct packs" in rec.message for rec in caplog.records)
+
+    sessions = list(beat_sfx_prov._active_sessions)  # noqa: SLF001
+    assert len(sessions) == 2
+    assert {s.queue_id for s in sessions} == {"room_a", "room_b"}
+
+    # Queue-event orphan cleanup must leave live CUSTOM sessions under MA's lifecycle control.
+    queue_a.state = PlaybackState.IDLE
+    beat_sfx_prov._close_orphaned_sessions()  # noqa: SLF001
+    await asyncio.sleep(0)
+    assert len(beat_sfx_prov._active_sessions) == 2  # noqa: SLF001
+
+    await gen_a.aclose()
+    await gen_b.aclose()
+    assert not beat_sfx_prov._active_sessions  # noqa: SLF001
+    assert all(s._closed for s in sessions)  # noqa: SLF001
 
     await provider.unload()
 

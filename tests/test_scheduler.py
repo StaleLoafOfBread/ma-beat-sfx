@@ -727,3 +727,50 @@ def test_sleigh_bells_pack_bounds_cover_full_octave() -> None:
     pack = load_packs()["sleigh_bells"]
     assert pack.bpm_bounds.max_bpm >= pack.bpm_bounds.min_bpm * 2.0
     assert pack.bpm_bounds.max_bpm <= 130.0
+
+
+def test_live_pcm_session_preserves_leading_silence_without_header_or_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Live PCM stream emits raw S16LE chunks from sample 0 with no WAV header or gate pulse."""
+    pack = load_packs()["sleigh_bells"]
+    seen_times: list[float] = []
+    sleep_calls: list[float] = []
+
+    async def _record_sleep(delay: float) -> None:
+        sleep_calls.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", _record_sleep)
+
+    def _timing(stream_time_sec: float) -> TrackTiming:
+        seen_times.append(stream_time_sec)
+        return TrackTiming(track_key="untracked", is_playing=True)
+
+    session = OverlayStreamSession(
+        pack=pack,
+        config_provider=lambda: SchedulerConfig(
+            sample_rate=SAMPLE_RATE, untracked_behavior=UNTRACKED_SILENT
+        ),
+        timing_provider=_timing,
+        pace_realtime=False,
+        chunk_duration_ms=50,
+        queue_id="room_1",
+    )
+    assert session.queue_id == "room_1"
+
+    async def _collect_three() -> list[bytes]:
+        gen = session.iter_pcm_chunks()
+        chunks = [await anext(gen) for _ in range(3)]
+        await gen.aclose()
+        return chunks
+
+    emitted = asyncio.run(_collect_three())
+    expected_pcm_bytes = round(0.05 * SAMPLE_RATE) * 2 * 2
+    assert len(emitted) == 3
+    for chunk in emitted:
+        assert len(chunk) == expected_pcm_bytes
+        assert not chunk.startswith(b"RIFF")
+        assert chunk == bytes(expected_pcm_bytes)
+    assert seen_times == pytest.approx([0.0, 0.05, 0.10], abs=1e-6)
+    assert sleep_calls == []
+    assert session._closed  # noqa: SLF001

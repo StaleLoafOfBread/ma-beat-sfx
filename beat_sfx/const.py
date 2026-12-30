@@ -294,3 +294,9 @@ SESSION_IDLE_GRACE_SEC: Final[float] = 5.0
 STREAM_ROUTE_PREFIX: Final[str] = "/beat_sfx/stream"
 WAV_STREAM_UNKNOWN_SIZE: Final[int] = 0xFFFFFFFF
 STREAM_MAX_LEAD_SEC: Final[float] = 2.0
+
+# Minimum Music Assistant version supporting live StreamType.CUSTOM raw PCM overlays.
+LIVE_OVERLAY_MIN_MAJOR: Final[int] = 2
+LIVE_OVERLAY_MIN_MINOR: Final[int] = 12
+LIVE_OVERLAY_MIN_BETA: Final[int] = 4
+SERVER_VERSION_PATTERN: Final[str] = r"^(\d+)\.(\d+)\.(\d+)(?:(a|b|rc)(\d+)|(\.dev\d+))?"

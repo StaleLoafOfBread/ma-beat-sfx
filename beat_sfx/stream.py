@@ -1,4 +1,4 @@
-"""Live endless RIFF/WAV HTTP stream generator for Beat SFX overlays."""
+"""Live raw PCM and legacy RIFF/WAV HTTP stream generator for Beat SFX overlays."""
 
 from __future__ import annotations
 
@@ -114,9 +114,9 @@ def _accepts_positional_arg(fn: Callable[..., TrackTiming]) -> bool:
 
 
 class OverlayStreamSession:
-    """Isolated async streaming session serving a live WAV overlay for one HTTP client."""
+    """Isolated async streaming session serving a live PCM or WAV overlay for one stream."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         pack: PackDefinition,
         config_provider: Callable[[], SchedulerConfig],
@@ -124,6 +124,7 @@ class OverlayStreamSession:
         *,
         pace_realtime: bool = True,
         chunk_duration_ms: int = CHUNK_DURATION_MS,
+        queue_id: str | None = None,
     ) -> None:
         """
         Initialize an overlay stream session.
@@ -134,6 +135,8 @@ class OverlayStreamSession:
             an optional ``stream_time_sec`` argument for sample-locked flow sync.
         :param pace_realtime: Pace chunk output with a bounded lead when ``True``.
         :param chunk_duration_ms: Duration of each rendered PCM chunk in milliseconds.
+        :param queue_id: Queue identifier for live ``StreamType.CUSTOM`` overlays, or ``None``
+            for legacy HTTP WAV overlays.
         """
         self._pack = pack
         self._config_provider = config_provider
@@ -141,6 +144,7 @@ class OverlayStreamSession:
         self._timing_accepts_stream_time = _accepts_positional_arg(timing_provider)
         self._pace_realtime = pace_realtime
         self._chunk_duration_ms = max(10, chunk_duration_ms)
+        self._queue_id = queue_id
         self._scheduler = PackScheduler(pack, config_provider())
         self._bank_task: asyncio.Task[None] | None = None
         self._pending_bank_key: VoiceBankKey | None = None
@@ -154,19 +158,12 @@ class OverlayStreamSession:
             return self._timing_provider(stream_time_sec)
         return self._timing_provider()
 
-    async def iter_wav_chunks(self) -> AsyncGenerator[bytes]:
-        """Yield a streaming RIFF/WAV header, gate pulse, and continuous stereo PCM chunks."""
+    async def _iter_rendered_pcm_chunks(self, *, initial_frames: int = 0) -> AsyncGenerator[bytes]:
+        """Yield rendered stereo S16LE PCM chunks starting at ``initial_frames``."""
         cfg = self._config_provider()
         sample_rate = cfg.sample_rate
-        frame_bytes = DEFAULT_CHANNELS * (DEFAULT_BIT_DEPTH // 8)
         chunk_frames = max(1, round(self._chunk_duration_ms * sample_rate / MS_PER_SECOND))
-
-        yield build_streaming_wav_header(sample_rate, DEFAULT_CHANNELS, DEFAULT_BIT_DEPTH)
-        gate_pcm = build_silenceremove_gate_pcm(sample_rate, DEFAULT_CHANNELS)
-        yield gate_pcm
-
-        # silenceremove does not strip the gate pulse, so sample K mixes at amix time K / sr.
-        frames_emitted = len(gate_pcm) // frame_bytes
+        frames_emitted = initial_frames
         start_monotonic = time.monotonic()
 
         try:
@@ -199,10 +196,41 @@ class OverlayStreamSession:
         finally:
             await self.close()
 
+    async def iter_pcm_chunks(self) -> AsyncGenerator[bytes]:
+        """Yield continuous raw stereo S16LE PCM chunks from sample 0 with no header or gate."""
+        try:
+            async for chunk in self._iter_rendered_pcm_chunks(initial_frames=0):
+                yield chunk
+        finally:
+            await self.close()
+
+    async def iter_wav_chunks(self) -> AsyncGenerator[bytes]:
+        """Yield a streaming RIFF/WAV header, gate pulse, and continuous stereo PCM chunks."""
+        try:
+            cfg = self._config_provider()
+            sample_rate = cfg.sample_rate
+            frame_bytes = DEFAULT_CHANNELS * (DEFAULT_BIT_DEPTH // 8)
+
+            yield build_streaming_wav_header(sample_rate, DEFAULT_CHANNELS, DEFAULT_BIT_DEPTH)
+            gate_pcm = build_silenceremove_gate_pcm(sample_rate, DEFAULT_CHANNELS)
+            yield gate_pcm
+
+            # silenceremove does not strip the gate pulse, so sample K mixes at amix time K / sr.
+            initial_frames = len(gate_pcm) // frame_bytes
+            async for chunk in self._iter_rendered_pcm_chunks(initial_frames=initial_frames):
+                yield chunk
+        finally:
+            await self.close()
+
     @property
     def pack_id(self) -> str:
         """Return the sound pack ID served by this stream session."""
         return self._pack.pack_id
+
+    @property
+    def queue_id(self) -> str | None:
+        """Return the queue ID bound to this session, or ``None`` for legacy HTTP streams."""
+        return self._queue_id
 
     @property
     def created_at(self) -> float:

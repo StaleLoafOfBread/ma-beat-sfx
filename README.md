@@ -42,14 +42,18 @@ are required because `numpy` ships with Music Assistant.
    player before enabling an overlay.
 2. **Select a Beat SFX pack as the queue's audio overlay source** and adjust overlay volume as
    desired.
-3. **Single-queue-per-pack caveat.** Music Assistant does not pass `queue_id` or `player_id` into
-   `get_stream_details()` for audio overlays. Each pack binds to the active playing queue whose
-   overlay selects that pack (avoid enabling the exact same pack on multiple players at once).
-4. **Live HTTP WAV transport.** Music Assistant's overlay mixer accepts `StreamType.HTTP` and
-   `StreamType.LOCAL_FILE` (not `StreamType.CUSTOM`). Beat SFX registers dynamic routes under
-   `<streamserver>/beat_sfx/stream/<pack_id>.wav` and emits a sub-millisecond ~20 kHz gate pulse at
-   sample 0 to disarm FFmpeg's `silenceremove=start_periods=1:start_threshold=-40dB` filter so beat
-   alignment is preserved.
+3. **Live `StreamType.CUSTOM` transport (Music Assistant 2.12.0b4+).** On Music Assistant
+   2.12.0b4 and newer, Beat SFX streams unpaced raw stereo S16LE PCM directly through
+   `get_audio_stream()` using `streamdetails.queue_id`. Multiple players can use the same pack
+   at the same time without clashing, leading silence is preserved without a gate pulse, and
+   audio is emitted unpaced so read-ahead buffering stays smooth.
+4. **Legacy HTTP WAV fallback (Music Assistant 2.11.x and <=2.12.0b3).** On older server
+   versions where queue overlays only accept `StreamType.HTTP` and `StreamType.LOCAL_FILE`,
+   Beat SFX automatically registers dynamic routes under
+   `<streamserver>/beat_sfx/stream/<pack_id>.wav`, emits a sub-millisecond ~20 kHz gate pulse at
+   sample 0 to disarm FFmpeg's `silenceremove=start_periods=1:start_threshold=-40dB` filter, and
+   binds each pack to one active playing queue (avoid enabling the exact same pack on multiple
+   players at once).
 
 ## Configuration
 
