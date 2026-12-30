@@ -7,7 +7,7 @@ import math
 from bisect import bisect_right
 from dataclasses import dataclass, field
 from itertools import pairwise
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -72,6 +72,7 @@ from .music_theory import degree_to_hz
 from .packs import load_wav_sample
 from .synth import (
     NoiseBedGenerator,
+    render_buffer_pool,
     render_drum_808,
     render_fm_bell,
     render_formant_reed,
@@ -635,26 +636,42 @@ def _make_layer_bank(
     )
 
 
+def _params_with_bpm(params: dict[str, Any], effective_bpm: float | None) -> dict[str, Any]:
+    """Return a shallow copy of ``params`` enriched with ``effective_bpm`` when available."""
+    return {**params, "bpm": effective_bpm} if effective_bpm else dict(params)
+
+
 def _build_atmospheric_layer_bank(
     layer: LayerDef,
     sample_rate: int,
+    effective_bpm: float | None,
     rng: np.random.Generator,
 ) -> LayerBank | None:
     """Build pre-rendered buffer pools for atmospheric weather synth layers."""
     if layer.engine == ENGINE_RAIN_PULSE:
+        params = _params_with_bpm(layer.params, effective_bpm)
         accent_pool = tuple(
-            render_rain_pulse(sample_rate, accent=1.0, params=layer.params, rng=rng)
-            for _ in range(DEFAULT_RAIN_POOL_SIZE)
+            render_buffer_pool(
+                lambda gen: render_rain_pulse(sample_rate, accent=1.0, params=params, rng=gen),
+                DEFAULT_RAIN_POOL_SIZE,
+                rng=rng,
+            )
         )
         normal_pool = tuple(
-            render_rain_pulse(sample_rate, accent=1.0, params=layer.params, rng=rng)
-            for _ in range(DEFAULT_RAIN_POOL_SIZE)
+            render_buffer_pool(
+                lambda gen: render_rain_pulse(sample_rate, accent=1.0, params=params, rng=gen),
+                DEFAULT_RAIN_POOL_SIZE,
+                rng=rng,
+            )
         )
         return _make_layer_bank(accent_pool, normal_pool)
     if layer.engine == ENGINE_THUNDER:
         pool = tuple(
-            render_thunder(sample_rate, accent=1.0, params=layer.params, rng=rng)
-            for _ in range(DEFAULT_THUNDER_POOL_SIZE)
+            render_buffer_pool(
+                lambda gen: render_thunder(sample_rate, accent=1.0, params=layer.params, rng=gen),
+                DEFAULT_THUNDER_POOL_SIZE,
+                rng=rng,
+            )
         )
         return _make_layer_bank(pool)
     return None
@@ -689,7 +706,7 @@ def _build_layer_bank(  # noqa: PLR0911, PLR0913
         return _make_layer_bank(accent_pool, normal_pool)
 
     if layer.engine == ENGINE_SLEIGH_BELLS:
-        params = {**layer.params, "bpm": effective_bpm} if effective_bpm else dict(layer.params)
+        params = _params_with_bpm(layer.params, effective_bpm)
         pool = tuple(
             render_sleigh_bell_pool(
                 sample_rate,
@@ -702,17 +719,24 @@ def _build_layer_bank(  # noqa: PLR0911, PLR0913
         return _make_layer_bank(pool)
 
     if layer.engine == ENGINE_DRUM_808:
+        params = _params_with_bpm(layer.params, effective_bpm)
         accent_pool = tuple(
-            render_drum_808(sample_rate, accent=1.0, params=layer.params, rng=rng)
-            for _ in range(DEFAULT_DRUM_POOL_SIZE)
+            render_buffer_pool(
+                lambda gen: render_drum_808(sample_rate, accent=1.0, params=params, rng=gen),
+                DEFAULT_DRUM_POOL_SIZE,
+                rng=rng,
+            )
         )
         normal_pool = tuple(
-            render_drum_808(sample_rate, accent=1.0, params=layer.params, rng=rng)
-            for _ in range(DEFAULT_DRUM_POOL_SIZE)
+            render_buffer_pool(
+                lambda gen: render_drum_808(sample_rate, accent=1.0, params=params, rng=gen),
+                DEFAULT_DRUM_POOL_SIZE,
+                rng=rng,
+            )
         )
         return _make_layer_bank(accent_pool, normal_pool)
 
-    atmospheric = _build_atmospheric_layer_bank(layer, sample_rate, rng)
+    atmospheric = _build_atmospheric_layer_bank(layer, sample_rate, effective_bpm, rng)
     if atmospheric is not None:
         return atmospheric
 
@@ -720,19 +744,34 @@ def _build_layer_bank(  # noqa: PLR0911, PLR0913
     if layer.engine == ENGINE_FM_BELL and not layer.key_sync:
         freq_hz = float(layer.params.get("freq_hz", 523.25))
         accent_pool = tuple(
-            render_fm_bell(sample_rate, freq_hz=freq_hz, accent=1.0, params=layer.params, rng=rng)
-            for _ in range(DEFAULT_DRUM_POOL_SIZE)
+            render_buffer_pool(
+                lambda gen: render_fm_bell(
+                    sample_rate, freq_hz=freq_hz, accent=1.0, params=layer.params, rng=gen
+                ),
+                DEFAULT_DRUM_POOL_SIZE,
+                rng=rng,
+            )
         )
         normal_pool = tuple(
-            render_fm_bell(sample_rate, freq_hz=freq_hz, accent=1.0, params=layer.params, rng=rng)
-            for _ in range(DEFAULT_DRUM_POOL_SIZE)
+            render_buffer_pool(
+                lambda gen: render_fm_bell(
+                    sample_rate, freq_hz=freq_hz, accent=1.0, params=layer.params, rng=gen
+                ),
+                DEFAULT_DRUM_POOL_SIZE,
+                rng=rng,
+            )
         )
         return _make_layer_bank(accent_pool, normal_pool)
 
     if layer.engine == ENGINE_FORMANT_REED and not layer.key_sync:
         pool = tuple(
-            render_formant_reed(sample_rate, freq_hz=None, accent=1.0, params=layer.params, rng=rng)
-            for _ in range(DEFAULT_FORMANT_REED_POOL_SIZE)
+            render_buffer_pool(
+                lambda gen: render_formant_reed(
+                    sample_rate, freq_hz=None, accent=1.0, params=layer.params, rng=gen
+                ),
+                DEFAULT_FORMANT_REED_POOL_SIZE,
+                rng=rng,
+            )
         )
         return _make_layer_bank(pool)
 

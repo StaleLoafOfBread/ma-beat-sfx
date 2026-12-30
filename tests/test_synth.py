@@ -7,6 +7,7 @@ import pytest
 
 from beat_sfx.synth import (
     NoiseBedGenerator,
+    apply_tail_fade,
     build_ramp_decay_envelope,
     compute_tempo_scale,
     render_buffer_pool,
@@ -291,3 +292,55 @@ def test_render_buffer_pool_enforces_min_count_and_passes_rng() -> None:
     pool = render_buffer_pool(_fake_render, 3, rng=np.random.default_rng(2))  # type: ignore[arg-type]
     assert len(pool) == 3
     assert calls == 4
+
+
+def test_apply_tail_fade_supports_mono_and_stereo_without_mutating() -> None:
+    """Tail fade attenuates both 1-D mono and 2-D stereo tails to zero safely."""
+    mono = np.ones(4000, dtype=np.float32)
+    faded_mono = apply_tail_fade(mono, SAMPLE_RATE, fade_ms=10.0)
+    assert faded_mono.shape == mono.shape
+    assert float(faded_mono[0]) == pytest.approx(1.0)
+    assert float(faded_mono[-1]) == pytest.approx(0.0)
+    assert float(mono[-1]) == pytest.approx(1.0)
+
+    stereo = np.ones((4000, 2), dtype=np.float32)
+    faded_stereo = apply_tail_fade(stereo, SAMPLE_RATE, fade_ms=10.0)
+    assert faded_stereo.shape == stereo.shape
+    np.testing.assert_allclose(faded_stereo[0], [1.0, 1.0])
+    np.testing.assert_allclose(faded_stereo[-1], [0.0, 0.0])
+    np.testing.assert_allclose(stereo[-1], [1.0, 1.0])
+
+
+def test_rain_pulse_and_shaker_scale_with_bpm_and_anchor_in_bounds() -> None:
+    """Tempo-scaled rain pulses and shakers tighten at higher BPM with valid peak anchors."""
+    rain_120 = render_rain_pulse(
+        SAMPLE_RATE,
+        accent=1.0,
+        params={"duration_ms": 95, "bpm": 120.0},
+        rng=np.random.default_rng(5),
+    )
+    rain_160 = render_rain_pulse(
+        SAMPLE_RATE,
+        accent=1.0,
+        params={"duration_ms": 95, "bpm": 160.0},
+        rng=np.random.default_rng(5),
+    )
+    assert rain_160.samples.shape[0] < rain_120.samples.shape[0]
+    assert 0 <= rain_120.anchor_offset_samples < rain_120.samples.shape[0]
+    assert 0 <= rain_160.anchor_offset_samples < rain_160.samples.shape[0]
+
+    shaker_120 = render_drum_808(
+        SAMPLE_RATE,
+        accent=1.0,
+        params={"mode": "shaker", "duration_ms": 75, "bpm": 120.0},
+        rng=np.random.default_rng(9),
+    )
+    shaker_160 = render_drum_808(
+        SAMPLE_RATE,
+        accent=1.0,
+        params={"mode": "shaker", "duration_ms": 75, "bpm": 160.0},
+        rng=np.random.default_rng(9),
+    )
+    assert shaker_160.samples.shape[0] < shaker_120.samples.shape[0]
+    assert 0 <= shaker_120.anchor_offset_samples < shaker_120.samples.shape[0]
+    assert 0 <= shaker_160.anchor_offset_samples < shaker_160.samples.shape[0]

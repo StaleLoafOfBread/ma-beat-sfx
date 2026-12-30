@@ -241,6 +241,12 @@ def build_ramp_decay_envelope(  # noqa: PLR0913
     return energy
 
 
+def _optional_bpm(cfg: dict[str, Any]) -> float | None:
+    """Return a float BPM value from ``cfg`` when present and not ``None``."""
+    raw = cfg.get("bpm")
+    return float(raw) if raw is not None else None
+
+
 def apply_tail_fade(
     samples: NDArray[np.float32],
     sample_rate: int,
@@ -249,17 +255,25 @@ def apply_tail_fade(
     """
     Apply a linear fade-out to the tail of a buffer to prevent truncation clicks.
 
-    :param samples: Mono float32 audio buffer to fade.
+    Supports both 1-D mono ``(frames,)`` and 2-D multi-channel ``(frames, channels)``
+    buffers without mutating the input array.
+
+    :param samples: Float32 audio buffer to fade.
     :param sample_rate: Sample rate in Hz.
     :param fade_ms: Target fade-out duration in milliseconds.
     """
     if samples.size == 0 or sample_rate <= 0 or fade_ms <= 0.0:
         return samples
-    fade_len = min(samples.size // 4, max(16, _ms_to_samples(fade_ms, sample_rate)))
+    num_frames = samples.shape[0]
+    fade_len = min(num_frames // 4, max(16, _ms_to_samples(fade_ms, sample_rate)))
     if fade_len <= 0:
         return samples
     out = samples.copy()
-    out[-fade_len:] *= np.linspace(1.0, 0.0, fade_len, dtype=np.float32)
+    ramp = np.linspace(1.0, 0.0, fade_len, dtype=np.float32)
+    if out.ndim > 1:
+        out[-fade_len:] *= ramp[:, np.newaxis]
+    else:
+        out[-fade_len:] *= ramp
     return out
 
 
@@ -384,9 +398,7 @@ def render_sleigh_bells(
     cfg = params or {}
     gen = rng if rng is not None else np.random.default_rng()
     level = _clamp(accent, MIN_ACCENT, MAX_ACCENT)
-    scale = compute_tempo_scale(
-        float(cfg["bpm"]) if "bpm" in cfg and cfg["bpm"] is not None else None
-    )
+    scale = compute_tempo_scale(_optional_bpm(cfg))
 
     shake_ms = float(cfg.get("shake_ms", DEFAULT_SLEIGH_SHAKE_MS)) * scale
     pre_shake_ms = min(
@@ -600,12 +612,11 @@ def _render_cowbell(
     # Crisp 0.8 ms attack and smooth 10 ms tail fade prevent step clicks.
     attack_len = min(num_samples, max(1, _ms_to_samples(0.8, sample_rate)))
     combined[:attack_len] *= np.linspace(0.0, 1.0, attack_len, endpoint=False)
-    fade_len = min(num_samples // 4, max(8, _ms_to_samples(10.0, sample_rate)))
-    combined[-fade_len:] *= np.linspace(1.0, 0.0, fade_len)
+    faded = apply_tail_fade(combined.astype(np.float32), sample_rate)
 
     target_peak = NORMALIZATION_CEILING * (0.42 + 0.58 * level)
     return RenderBuffer(
-        samples=_normalize(combined.astype(np.float32), target_peak),
+        samples=_normalize(faded, target_peak),
         sample_rate=sample_rate,
     )
 
@@ -735,9 +746,12 @@ def _render_808_clap(
         out += 0.45 * body
 
     target_peak = NORMALIZATION_CEILING * (0.4 + 0.6 * level)
+    normalized = _normalize(out.astype(np.float32), target_peak)
+    nominal_anchor = _ms_to_samples(DRUM_CLAP_BURST_OFFSETS_MS[-1], sample_rate)
     return RenderBuffer(
-        samples=_normalize(out.astype(np.float32), target_peak),
+        samples=normalized,
         sample_rate=sample_rate,
+        anchor_offset_samples=detect_peak_anchor(normalized, sample_rate, nominal_anchor),
     )
 
 
@@ -750,8 +764,11 @@ def _render_808_shaker(
     is_hat: bool,
 ) -> RenderBuffer:
     """Render a high-frequency shaker or closed hi-hat noise burst."""
-    duration_ms = float(cfg.get("duration_ms", DRUM_SHAKER_DURATION_MS)) * float(
-        rng.uniform(0.90, 1.10)
+    scale = compute_tempo_scale(_optional_bpm(cfg))
+    duration_ms = (
+        float(cfg.get("duration_ms", DRUM_SHAKER_DURATION_MS))
+        * scale
+        * float(rng.uniform(0.90, 1.10))
     )
     num_samples = max(1, _ms_to_samples(duration_ms, sample_rate))
     low_hz = (6200.0 if is_hat else 3600.0) * float(rng.uniform(0.94, 1.06))
@@ -766,9 +783,11 @@ def _render_808_shaker(
     env[:attack_len] *= np.linspace(0.0, 1.0, attack_len, endpoint=False)
 
     target_peak = NORMALIZATION_CEILING * (0.3 + 0.7 * level)
+    normalized = _normalize((noise * env).astype(np.float32), target_peak)
     return RenderBuffer(
-        samples=_normalize((noise * env).astype(np.float32), target_peak),
+        samples=normalized,
         sample_rate=sample_rate,
+        anchor_offset_samples=detect_peak_anchor(normalized, sample_rate, attack_len),
     )
 
 
@@ -1049,8 +1068,11 @@ def render_rain_pulse(
     cfg = params or {}
     gen = rng if rng is not None else np.random.default_rng()
     level = _clamp(accent, MIN_ACCENT, MAX_ACCENT)
-    duration_ms = float(cfg.get("duration_ms", DEFAULT_RAIN_PULSE_DURATION_MS)) * float(
-        gen.uniform(0.88, 1.12)
+    scale = compute_tempo_scale(_optional_bpm(cfg))
+    duration_ms = (
+        float(cfg.get("duration_ms", DEFAULT_RAIN_PULSE_DURATION_MS))
+        * scale
+        * float(gen.uniform(0.88, 1.12))
     )
     low_hz = float(cfg.get("low_hz", 2600.0)) * float(gen.uniform(0.90, 1.10))
     high_hz = float(cfg.get("high_hz", 9500.0)) * float(gen.uniform(0.92, 1.08))
@@ -1064,19 +1086,22 @@ def render_rain_pulse(
     decay_sec = max(0.015, (duration_ms * 0.34) / MS_PER_SECOND)
     env = np.exp(-t / decay_sec)
     env[:attack_len] *= np.linspace(0.0, 1.0, attack_len, endpoint=False)
-    fade_len = min(num_samples // 4, max(8, _ms_to_samples(8.0, sample_rate)))
-    env[-fade_len:] *= np.linspace(1.0, 0.0, fade_len, endpoint=True)
     left = noise_l * env * 0.18
     right = noise_r * env * 0.18
 
     _add_rain_textures(left, right, sample_rate, 0.35 + 0.65 * env, rng=gen)
 
-    stereo = np.stack((left, right), axis=1)
+    stereo = apply_tail_fade(
+        np.stack((left, right), axis=1).astype(np.float32),
+        sample_rate,
+        fade_ms=8.0,
+    )
     target_peak = NORMALIZATION_CEILING * (0.34 + 0.56 * level)
+    normalized = _normalize(stereo, target_peak)
     return RenderBuffer(
-        samples=_normalize(stereo.astype(np.float32), target_peak),
+        samples=normalized,
         sample_rate=sample_rate,
-        anchor_offset_samples=attack_len,
+        anchor_offset_samples=detect_peak_anchor(normalized, sample_rate, attack_len),
     )
 
 
@@ -1241,15 +1266,19 @@ def render_thunder(
         rng=gen,
     )
 
-    stereo = np.tanh(np.stack((left, right), axis=1) * 1.35)
-    fade_len = min(num_samples // 4, max(32, _ms_to_samples(150.0, sample_rate)))
-    stereo[-fade_len:] *= np.linspace(1.0, 0.0, fade_len, endpoint=True)[:, np.newaxis]
+    stereo = apply_tail_fade(
+        np.tanh(np.stack((left, right), axis=1) * 1.35).astype(np.float32),
+        sample_rate,
+        fade_ms=150.0,
+    )
 
     target_peak = NORMALIZATION_CEILING * (0.45 + 0.55 * level)
+    normalized = _normalize(stereo, target_peak)
+    nominal_anchor = max(1, _ms_to_samples(4.0, sample_rate))
     return RenderBuffer(
-        samples=_normalize(stereo.astype(np.float32), target_peak),
+        samples=normalized,
         sample_rate=sample_rate,
-        anchor_offset_samples=max(1, _ms_to_samples(4.0, sample_rate)),
+        anchor_offset_samples=detect_peak_anchor(normalized, sample_rate, nominal_anchor),
     )
 
 
@@ -1621,19 +1650,21 @@ def render_formant_reed(
 
     # Smooth micro-fades at body edges prevent clicks before reverb tailing.
     fade_in = min(num_samples // 6, max(16, _ms_to_samples(4.0, sample_rate)))
-    fade_out = min(num_samples // 4, max(24, _ms_to_samples(14.0, sample_rate)))
     combined[:fade_in] *= np.linspace(0.0, 1.0, fade_in, endpoint=False)
-    combined[-fade_out:] *= np.linspace(1.0, 0.0, fade_out, endpoint=True)
+    combined = apply_tail_fade(combined.astype(np.float32), sample_rate, fade_ms=14.0).astype(
+        np.float64
+    )
 
     output = _apply_room_reverb(combined, sample_rate, spec.reverb, spec.tail_ms, gen)
+    output_f32 = output.astype(np.float32)
     if spec.reverb > 0.01:
-        tail_fade = min(output.size // 4, max(32, _ms_to_samples(80.0, sample_rate)))
-        output[-tail_fade:] *= np.linspace(1.0, 0.0, tail_fade, endpoint=True)
+        output_f32 = apply_tail_fade(output_f32, sample_rate, fade_ms=80.0)
 
-    anchor_samples = min(max(0, round(num_samples * spec.anchor_frac)), output.size - 1)
+    anchor_samples = min(max(0, round(num_samples * spec.anchor_frac)), output_f32.size - 1)
     target_peak = NORMALIZATION_CEILING * (0.42 + 0.58 * level)
+    normalized = _normalize(output_f32, target_peak)
     return RenderBuffer(
-        samples=_normalize(output.astype(np.float32), target_peak),
+        samples=normalized,
         sample_rate=sample_rate,
-        anchor_offset_samples=anchor_samples,
+        anchor_offset_samples=detect_peak_anchor(normalized, sample_rate, anchor_samples),
     )
