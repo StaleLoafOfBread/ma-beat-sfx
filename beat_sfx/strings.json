@@ -44,15 +44,6 @@
         "default_bpm": "Use default BPM"
       }
     },
-    "analysis_prefetch": {
-      "label": "Queue analysis prefetch",
-      "description": "How far ahead to pre-analyze upcoming tracks in the active queue (1 at a time). Online streaming services are capped at the next track to respect Community Catalog rules and avoid extra load; local/non-streaming tracks support full-queue pre-analysis.",
-      "options": {
-        "off": "Off",
-        "next": "Next track (default)",
-        "endless": "Entire queue (local tracks; next track for streaming)"
-      }
-    },
     "default_bpm": {
       "label": "Default BPM",
       "description": "Tempo used for unanalyzed tracks when set to use default BPM."

@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncGenerator, Callable
-from contextlib import aclosing, suppress
+from contextlib import suppress
 from functools import partial
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -30,11 +30,7 @@ from music_assistant_models.enums import (
     ProviderType,
     StreamType,
 )
-from music_assistant_models.errors import (
-    MediaNotFoundError,
-    ResourceTemporarilyUnavailable,
-    RetriesExhausted,
-)
+from music_assistant_models.errors import MediaNotFoundError
 from music_assistant_models.media_items import AudioFormat, ProviderMapping, SoundEffect
 from music_assistant_models.streamdetails import StreamDetails
 
@@ -44,7 +40,6 @@ from .const import (
     ANALYSIS_MAX_RETRIES,
     ANALYSIS_RETRY_INTERVAL_SEC,
     ANALYSIS_SLOW_RETRY_INTERVAL_SEC,
-    CONF_ANALYSIS_PREFETCH,
     CONF_CUSTOM_PACKS_DIR,
     CONF_DEFAULT_BPM,
     CONF_ENABLE_ADAPTIVE_DENSITY,
@@ -56,7 +51,6 @@ from .const import (
     CONF_MASTER_GAIN_PCT,
     CONF_PHASE_OFFSET_MS,
     CONF_UNTRACKED_BEHAVIOR,
-    DEFAULT_ANALYSIS_PREFETCH,
     DEFAULT_BIT_DEPTH,
     DEFAULT_BPM,
     DEFAULT_BPM_RANGE,
@@ -74,14 +68,6 @@ from .const import (
     DEFAULT_UNTRACKED_BEHAVIOR,
     MASTER_GAIN_RANGE_PCT,
     PHASE_OFFSET_RANGE_MS,
-    PREFETCH_CHUNK_PACE_SEC,
-    PREFETCH_DEFAULT_SAMPLE_RATE,
-    PREFETCH_ENDLESS,
-    PREFETCH_NEXT,
-    PREFETCH_OFF,
-    PREFETCH_PACING_SEC,
-    PREFETCH_RATE_LIMIT_COOLDOWN_SEC,
-    PREFETCH_TRACK_TIMEOUT_SEC,
     SESSION_IDLE_GRACE_SEC,
     STREAM_ROUTE_PREFIX,
     UNTRACKED_DEFAULT_BPM,
@@ -103,7 +89,6 @@ if TYPE_CHECKING:
     from music_assistant.mass import MusicAssistant
     from music_assistant.models import ProviderInstanceType
     from music_assistant.models.audio_analysis import AudioAnalysisData
-    from music_assistant.models.audio_analysis_provider import AudioAnalysisProvider
 
 SUPPORTED_FEATURES = {
     ProviderFeature.BROWSE,
@@ -134,10 +119,6 @@ class BeatSfxProvider(MusicProvider):
     _analysis_retry_after: dict[str, tuple[float, int]]
     _analysis_inflight: set[str]
     _analysis_tasks: set[asyncio.Task[None]]
-    _prefetch_tasks: dict[str, asyncio.Task[None]]
-    _prefetch_lock: asyncio.Lock
-    _prefetch_attempted: set[str]
-    _prefetch_rate_limited_until: dict[str, float]
     _unregister_handles: list[Callable[[], None]]
     _active_sessions: set[OverlayStreamSession]
     _warned_flow_mode_queues: set[str]
@@ -214,17 +195,6 @@ class BeatSfxProvider(MusicProvider):
                 immediate_apply=True,
             ),
             ConfigEntry(
-                key=CONF_ANALYSIS_PREFETCH,
-                type=ConfigEntryType.STRING,
-                default_value=DEFAULT_ANALYSIS_PREFETCH,
-                options=[
-                    ConfigValueOption(PREFETCH_OFF),
-                    ConfigValueOption(PREFETCH_NEXT),
-                    ConfigValueOption(PREFETCH_ENDLESS),
-                ],
-                immediate_apply=True,
-            ),
-            ConfigEntry(
                 key=CONF_DEFAULT_BPM,
                 type=ConfigEntryType.INTEGER,
                 default_value=DEFAULT_BPM,
@@ -250,10 +220,6 @@ class BeatSfxProvider(MusicProvider):
         self._analysis_retry_after = {}
         self._analysis_inflight = set()
         self._analysis_tasks = set()
-        self._prefetch_tasks = {}
-        self._prefetch_lock = asyncio.Lock()
-        self._prefetch_attempted = set()
-        self._prefetch_rate_limited_until = {}
         self._unregister_handles = []
         self._active_sessions = set()
         self._warned_flow_mode_queues = set()
@@ -298,13 +264,6 @@ class BeatSfxProvider(MusicProvider):
             await session.close()
         self._active_sessions.clear()
 
-        for task in list(self._prefetch_tasks.values()):
-            task.cancel()
-        for task in list(self._prefetch_tasks.values()):
-            with suppress(asyncio.CancelledError):
-                await task
-        self._prefetch_tasks.clear()
-
         for task in list(self._analysis_tasks):
             task.cancel()
         for task in list(self._analysis_tasks):
@@ -318,8 +277,6 @@ class BeatSfxProvider(MusicProvider):
         self._unregister_handles.clear()
         self._analysis_cache.clear()
         self._analysis_retry_after.clear()
-        self._prefetch_attempted.clear()
-        self._prefetch_rate_limited_until.clear()
         self._warned_flow_mode_queues.clear()
         self._warned_multi_queue_packs.clear()
         await super().unload(is_removed)
@@ -477,7 +434,7 @@ class BeatSfxProvider(MusicProvider):
             )
 
     def _on_queue_event(self, event: MassEvent) -> None:
-        """Prefetch audio analysis whenever a queue switches to a new track."""
+        """Look up stored audio analysis whenever a queue switches to a new track."""
         if self._active_sessions:
             self._close_orphaned_sessions()
         queue_id = event.object_id
@@ -490,7 +447,6 @@ class BeatSfxProvider(MusicProvider):
             return
         self._check_queue_prerequisites(queue)
         self._ensure_analysis_requested(queue.current_item)
-        self._prefetch_queue_analysis(queue)
 
     def _queue_uses_provider(self, queue: PlayerQueue) -> bool:
         """Return ``True`` when ``queue`` has an overlay source belonging to this provider."""
@@ -613,214 +569,6 @@ class BeatSfxProvider(MusicProvider):
             )
         return playing_matches[0] if playing_matches else fallback
 
-    def _prefetch_queue_analysis(self, queue: PlayerQueue) -> None:
-        """Schedule sequential ahead-of-time audio analysis per ``analysis_prefetch``."""
-        mode = str(self.config.get_value(CONF_ANALYSIS_PREFETCH) or DEFAULT_ANALYSIS_PREFETCH)
-        if mode == PREFETCH_OFF:
-            return
-        task_name = f"beat_sfx_prefetch_{queue.queue_id}"
-        existing = self._prefetch_tasks.get(queue.queue_id)
-        if existing is not None and not existing.done():
-            return
-        self._prefetch_tasks[queue.queue_id] = self.mass.create_task(
-            self._run_queue_prefetch(queue.queue_id), name=task_name
-        )
-
-    def _prefetch_candidates(self, queue: PlayerQueue, mode: str) -> list[QueueItem]:
-        """Return upcoming items to pre-analyze for ``mode``."""
-        if mode == PREFETCH_NEXT:
-            return [queue.next_item] if queue.next_item is not None else []
-        if mode == PREFETCH_ENDLESS:
-            start_idx = (queue.current_index or 0) + 1
-            return list(self.mass.player_queues.items(queue.queue_id)[start_idx:])
-        return []
-
-    def _is_prefetch_active(self, queue_id: str) -> tuple[PlayerQueue, str] | None:
-        """Return ``(queue, mode)`` when sequential prefetch should continue for ``queue_id``."""
-        mode = str(self.config.get_value(CONF_ANALYSIS_PREFETCH) or DEFAULT_ANALYSIS_PREFETCH)
-        if mode == PREFETCH_OFF:
-            return None
-        queue = self.mass.player_queues.get(queue_id)
-        if queue is None or queue.state == PlaybackState.IDLE:
-            return None
-        if not self._queue_uses_provider(queue):
-            return None
-        return queue, mode
-
-    def _should_skip_prefetch_item(self, idx: int, provider_key: str, cache_key: str) -> bool:
-        """Return True when a candidate track should not be pre-analyzed right now."""
-        cached = self._analysis_cache.get(cache_key)
-        if (cached is not None and cached.beats) or cache_key in self._prefetch_attempted:
-            return True
-        if time.monotonic() < self._prefetch_rate_limited_until.get(provider_key, 0.0):
-            return True
-        music_prov = self.mass.get_provider(provider_key)
-        if not isinstance(music_prov, MusicProvider) or not music_prov.available:
-            return True
-        # Cap online streaming services at the immediate next track (matching MA's own
-        # pre-buffering) so endless mode never bulk-streams a queue from online services.
-        return music_prov.is_streaming_provider and idx > 0
-
-    async def _run_queue_prefetch(self, queue_id: str) -> None:
-        """Pre-analyze upcoming queue tracks strictly one at a time."""
-        try:
-            active = self._is_prefetch_active(queue_id)
-            if active is None:
-                return
-            queue, mode = active
-            for idx, q_item in enumerate(self._prefetch_candidates(queue, mode)):
-                if self._is_prefetch_active(queue_id) is None:
-                    return
-                identity = self._extract_track_identity(q_item)
-                if identity is None or identity[2] != MediaType.TRACK:
-                    continue
-                item_id, provider_key, _ = identity
-                cache_key = f"{provider_key}:{item_id}"
-                if self._should_skip_prefetch_item(idx, provider_key, cache_key):
-                    continue
-                existing = await self.mass.streams.audio_analysis.get_audio_analysis(
-                    item_id, provider_key, media_type=MediaType.TRACK
-                )
-                if existing is not None and existing.beats:
-                    self._analysis_cache[cache_key] = existing
-                    self._analysis_retry_after.pop(cache_key, None)
-                    continue
-                try:
-                    async with self._prefetch_lock:
-                        await self._preanalyze_track(item_id, provider_key, cache_key)
-                except (ResourceTemporarilyUnavailable, RetriesExhausted) as err:
-                    self._prefetch_rate_limited_until[provider_key] = (
-                        time.monotonic() + PREFETCH_RATE_LIMIT_COOLDOWN_SEC
-                    )
-                    self.logger.warning(
-                        "Pausing prefetch for %s for %.0fs after rate limit or temporary "
-                        "unavailability: %s",
-                        provider_key,
-                        PREFETCH_RATE_LIMIT_COOLDOWN_SEC,
-                        err,
-                    )
-                    return
-                await asyncio.sleep(PREFETCH_PACING_SEC)
-        except asyncio.CancelledError:
-            return
-
-    async def _start_prefetch_providers(
-        self,
-        session_id: str,
-        streamdetails: StreamDetails,
-        pcm_format: AudioFormat,
-        cache_key: str,
-    ) -> list[AudioAnalysisProvider]:
-        """Start a prefetch analysis session on all eligible track analysis providers."""
-        aa_providers = [
-            prov
-            for prov in self.mass.streams.audio_analysis.providers
-            if MediaType.TRACK in prov.media_types
-        ]
-        accepted: list[AudioAnalysisProvider] = []
-        for prov in aa_providers:
-            try:
-                if await prov.start_analysis(
-                    session_id=session_id,
-                    streamdetails=streamdetails,
-                    audio_format=pcm_format,
-                ):
-                    accepted.append(prov)
-            except Exception:
-                self.logger.debug(
-                    "Prefetch start_analysis failed on %s for %s",
-                    prov.domain,
-                    cache_key,
-                    exc_info=True,
-                )
-        return accepted
-
-    async def _pump_prefetch_stream(
-        self,
-        session_id: str,
-        streamdetails: StreamDetails,
-        pcm_format: AudioFormat,
-        accepted: list[AudioAnalysisProvider],
-    ) -> None:
-        """Stream decoded PCM chunks sequentially into all accepted analysis providers."""
-        async with aclosing(
-            self.mass.streams.audio.get_media_stream(streamdetails, pcm_format)
-        ) as audio_source:
-            async for chunk in audio_source:
-                for prov in accepted:
-                    await prov.process_pcm_chunk(session_id, chunk)
-                await asyncio.sleep(PREFETCH_CHUNK_PACE_SEC)
-
-    @staticmethod
-    async def _cancel_prefetch_providers(
-        session_id: str, accepted: list[AudioAnalysisProvider]
-    ) -> None:
-        """Cancel an in-flight prefetch session on every accepted analysis provider."""
-        for prov in accepted:
-            with suppress(Exception):
-                await prov.cancel(session_id)
-
-    async def _resolve_prefetch_streamdetails(
-        self, item_id: str, provider_key: str, cache_key: str
-    ) -> StreamDetails | None:
-        """Fetch stream details for prefetch, re-raising rate-limit/unavailability errors."""
-        music_prov = self.mass.get_provider(provider_key)
-        if not isinstance(music_prov, MusicProvider) or not music_prov.available:
-            return None
-        try:
-            return await music_prov.get_stream_details(item_id, MediaType.TRACK)
-        except ResourceTemporarilyUnavailable, RetriesExhausted:
-            raise
-        except Exception:
-            self.logger.debug("Prefetch get_stream_details failed for %s", cache_key, exc_info=True)
-            return None
-
-    async def _preanalyze_track(self, item_id: str, provider_key: str, cache_key: str) -> None:
-        """Stream one upcoming track through Audio Analysis providers and cache results."""
-        if len(self._prefetch_attempted) >= _MAX_ANALYSIS_CACHE_ENTRIES * 2:
-            self._prefetch_attempted.clear()
-        self._prefetch_attempted.add(cache_key)
-
-        streamdetails = await self._resolve_prefetch_streamdetails(item_id, provider_key, cache_key)
-        if streamdetails is None:
-            return
-
-        pcm_format = AudioFormat(
-            content_type=ContentType.PCM_S16LE,
-            sample_rate=streamdetails.audio_format.sample_rate or PREFETCH_DEFAULT_SAMPLE_RATE,
-            bit_depth=DEFAULT_BIT_DEPTH,
-            channels=streamdetails.audio_format.channels or DEFAULT_CHANNELS,
-        )
-        session_id = f"beat_sfx_prefetch:{streamdetails.uri}"
-        accepted = await self._start_prefetch_providers(
-            session_id, streamdetails, pcm_format, cache_key
-        )
-        if not accepted:
-            return
-
-        try:
-            await asyncio.wait_for(
-                self._pump_prefetch_stream(session_id, streamdetails, pcm_format, accepted),
-                timeout=PREFETCH_TRACK_TIMEOUT_SEC,
-            )
-            for prov in accepted:
-                await prov.finalize(session_id)
-            analysis = await self.mass.streams.audio_analysis.get_audio_analysis(
-                item_id, provider_key, media_type=MediaType.TRACK
-            )
-            if analysis is not None and analysis.beats:
-                self._analysis_cache[cache_key] = analysis
-                self._analysis_retry_after.pop(cache_key, None)
-        except asyncio.CancelledError:
-            await self._cancel_prefetch_providers(session_id, accepted)
-            raise
-        except ResourceTemporarilyUnavailable, RetriesExhausted:
-            await self._cancel_prefetch_providers(session_id, accepted)
-            raise
-        except Exception:
-            self.logger.debug("Prefetch analysis failed for %s", cache_key, exc_info=True)
-            await self._cancel_prefetch_providers(session_id, accepted)
-
     def _resolve_flow_stream_position(
         self,
         queue: PlayerQueue,
@@ -881,7 +629,6 @@ class BeatSfxProvider(MusicProvider):
                 item, elapsed_sec = flow_pos
 
         self._ensure_analysis_requested(item)
-        self._prefetch_queue_analysis(queue)
 
         identity = self._extract_track_identity(item)
         analysis = None
