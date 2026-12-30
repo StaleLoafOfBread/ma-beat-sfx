@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from beat_sfx.synth import (
     NoiseBedGenerator,
+    build_ramp_decay_envelope,
+    compute_tempo_scale,
+    render_buffer_pool,
     render_drum_808,
     render_fm_bell,
     render_formant_reed,
@@ -242,3 +246,48 @@ def test_sleigh_bells_anchor_tracks_true_rms_peak() -> None:
         peak_idx = lo + int(np.argmax(rms[lo:hi]))
         lag_ms = abs(peak_idx - buf.anchor_offset_samples) / SAMPLE_RATE * 1000.0
         assert lag_ms <= 2.0
+
+
+def test_compute_tempo_scale_handles_defaults_and_bounds() -> None:
+    """Tempo scaling returns neutral 1.0 for invalid BPM and clamps to configured bounds."""
+    assert compute_tempo_scale(None) == 1.0
+    assert compute_tempo_scale(0.0) == 1.0
+    assert compute_tempo_scale(float("nan")) == 1.0
+    assert compute_tempo_scale(120.0, reference_bpm=120.0) == pytest.approx(1.0)
+    assert compute_tempo_scale(300.0, reference_bpm=120.0, min_scale=0.55) == pytest.approx(0.55)
+    assert compute_tempo_scale(60.0, reference_bpm=120.0, max_scale=1.25) == pytest.approx(1.25)
+
+
+def test_build_ramp_decay_envelope_shape_and_stages() -> None:
+    """Ramp-decay envelope rises to unity at anchor and sums weighted exponential stages."""
+    env = build_ramp_decay_envelope(
+        10,
+        20,
+        1000,
+        decay_stages=((0.6, 0.01), (0.4, 0.05)),
+        ramp_floor=0.1,
+        ramp_power=2.0,
+    )
+    assert env.shape == (30,)
+    assert env[0] == pytest.approx(0.1)
+    assert env[9] > env[0]
+    assert env[10] == pytest.approx(1.0)
+    assert env[-1] < env[10]
+
+
+def test_render_buffer_pool_enforces_min_count_and_passes_rng() -> None:
+    """Generic pool helper clamps count to at least 1 and yields distinct seeded renders."""
+    calls = 0
+
+    def _fake_render(gen: np.random.Generator) -> object:
+        nonlocal calls
+        calls += 1
+        return render_drum_808(SAMPLE_RATE, accent=1.0, params={"mode": "kick"}, rng=gen)
+
+    pool_min = render_buffer_pool(_fake_render, 0, rng=np.random.default_rng(1))  # type: ignore[arg-type]
+    assert len(pool_min) == 1
+    assert calls == 1
+
+    pool = render_buffer_pool(_fake_render, 3, rng=np.random.default_rng(2))  # type: ignore[arg-type]
+    assert len(pool) == 3
+    assert calls == 4

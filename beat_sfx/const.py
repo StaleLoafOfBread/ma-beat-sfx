@@ -144,12 +144,16 @@ DEFAULT_SLEIGH_SHAKE_MS: Final[float] = 85.0
 DEFAULT_SLEIGH_PRE_SHAKE_MS: Final[float] = 28.0
 DEFAULT_SLEIGH_BRIGHTNESS: Final[float] = 0.75
 DEFAULT_SLEIGH_TAIL_MS: Final[float] = 220.0
-SLEIGH_REFERENCE_BPM: Final[float] = 120.0
-SLEIGH_MIN_TEMPO_SCALE: Final[float] = 0.55
-SLEIGH_MAX_TEMPO_SCALE: Final[float] = 1.25
-# Perry Cook PhISEM sleigh bell physical model parameters (derived from STK Shakers.cpp at 44.1 kHz).
-SLEIGH_PHISEM_REF_SAMPLE_RATE: Final[float] = 44100.0
-SLEIGH_PHISEM_COLLISION_SCALE: Final[float] = 1024.0
+DEFAULT_TEMPO_REFERENCE_BPM: Final[float] = 120.0
+DEFAULT_MIN_TEMPO_SCALE: Final[float] = 0.55
+DEFAULT_MAX_TEMPO_SCALE: Final[float] = 1.25
+DEFAULT_TAIL_FADE_MS: Final[float] = 10.0
+DEFAULT_RAMP_FLOOR: Final[float] = 0.06
+DEFAULT_RAMP_POWER: Final[float] = 2.0
+# Perry Cook PhISEM shaker physical model reference constants (derived from STK Shakers.cpp at 44.1 kHz).
+PHISEM_REF_SAMPLE_RATE: Final[float] = 44100.0
+PHISEM_COLLISION_SCALE: Final[float] = 1024.0
+# Sleigh bell PhISEM acoustic presets.
 SLEIGH_PHISEM_FREQUENCIES_HZ: Final[tuple[float, ...]] = (
     2500.0,
     5300.0,
@@ -182,9 +186,6 @@ SLEIGH_WARM_FAST_WEIGHT: Final[float] = 0.58
 SLEIGH_WARM_TAIL_WEIGHT: Final[float] = 0.42
 SLEIGH_WARM_FAST_DECAY_SEC: Final[float] = 0.028
 SLEIGH_WARM_TAIL_DECAY_SEC: Final[float] = 0.145
-SLEIGH_PEAK_RMS_WINDOW_MS: Final[float] = 10.0
-SLEIGH_PEAK_SEARCH_BEFORE_MS: Final[float] = 10.0
-SLEIGH_PEAK_SEARCH_AFTER_MS: Final[float] = 35.0
 
 # FM bell and classic percussion presets.
 DEFAULT_FM_FREQ_HZ: Final[float] = 523.25
@@ -266,8 +267,13 @@ FADE_RAMP_MS: Final[float] = 10.0
 MAX_ACTIVE_VOICES: Final[int] = 64
 MAX_VOICES_PER_LAYER: Final[int] = 12
 VOICE_STEAL_FADE_MS: Final[float] = 45.0
+AUDIO_ANALYSIS_MIN_RMS: Final[float] = 1e-6
+DEFAULT_PEAK_RMS_WINDOW_MS: Final[float] = 10.0
+DEFAULT_PEAK_SEARCH_BEFORE_MS: Final[float] = 10.0
+DEFAULT_PEAK_SEARCH_AFTER_MS: Final[float] = 35.0
 SAMPLE_AUTO_ANCHOR_WINDOW_MS: Final[float] = 120.0
 SAMPLE_AUTO_ANCHOR_RMS_MS: Final[float] = 6.0
+SAMPLE_AUTO_ANCHOR_THRESHOLD_RATIO: Final[float] = 0.5
 ANALYSIS_RETRY_INTERVAL_SEC: Final[float] = 1.5
 ANALYSIS_SLOW_RETRY_INTERVAL_SEC: Final[float] = 5.0
 ANALYSIS_MAX_RETRIES: Final[int] = 20

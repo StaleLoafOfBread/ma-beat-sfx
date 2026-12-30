@@ -15,6 +15,7 @@ import numpy as np
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
+from .audio_analysis import detect_onset_anchor
 from .const import (
     CUSTOM_PACK_ID_PREFIX,
     DEFAULT_OCTAVE,
@@ -44,8 +45,6 @@ from .const import (
     PCM_16_SCALE,
     PCM_24_SCALE,
     PCM_32_SCALE,
-    SAMPLE_AUTO_ANCHOR_RMS_MS,
-    SAMPLE_AUTO_ANCHOR_WINDOW_MS,
     TRIGGER_ALWAYS,
     VALID_LAYER_TYPES,
     VALID_SYNTH_ENGINES,
@@ -220,34 +219,6 @@ def load_pack_file(path: Path, *, is_custom: bool = False) -> PackDefinition:
     )
 
 
-def _detect_sample_anchor(samples: NDArray[np.float32], sample_rate: int) -> int:
-    """Locate the perceptual onset (50% of peak RMS in the opening window) in samples."""
-    if samples.size == 0 or sample_rate <= 0:
-        return 0
-    mono = np.mean(samples, axis=1) if samples.ndim > 1 else samples
-    window_len = min(
-        mono.size,
-        max(1, round(SAMPLE_AUTO_ANCHOR_WINDOW_MS * sample_rate / MS_PER_SECOND)),
-    )
-    rms_len = min(
-        window_len,
-        max(1, round(SAMPLE_AUTO_ANCHOR_RMS_MS * sample_rate / MS_PER_SECOND)),
-    )
-    opening = mono[:window_len].astype(np.float64)
-    sq = opening * opening
-    kernel = np.ones(rms_len, dtype=np.float64) / float(rms_len)
-    rms = np.sqrt(np.convolve(sq, kernel, mode="same"))
-    peak_idx = int(np.argmax(rms))
-    peak_val = float(rms[peak_idx])
-    if peak_val <= 1e-6:
-        return 0
-    threshold = 0.5 * peak_val
-    anchor = peak_idx
-    while anchor > 0 and float(rms[anchor - 1]) >= threshold:
-        anchor -= 1
-    return anchor
-
-
 def load_wav_sample(
     path: Path, target_sample_rate: int, *, anchor_ms: float | None = None
 ) -> RenderBuffer:
@@ -277,7 +248,7 @@ def load_wav_sample(
             else 0
         )
     else:
-        anchor_offset = _detect_sample_anchor(resampled, target_sample_rate)
+        anchor_offset = detect_onset_anchor(resampled, target_sample_rate)
     return RenderBuffer(
         samples=resampled,
         sample_rate=target_sample_rate,

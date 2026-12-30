@@ -618,6 +618,23 @@ def build_voice_bank(
     return VoiceBank(layers=layer_banks, sample_rate=sample_rate, effective_bpm=effective_bpm)
 
 
+def _make_layer_bank(
+    accent_pool: tuple[RenderBuffer, ...],
+    normal_pool: tuple[RenderBuffer, ...] | None = None,
+) -> LayerBank:
+    """Create a :class:`LayerBank` with a precomputed maximum anchor offset."""
+    resolved_normal = accent_pool if normal_pool is None else normal_pool
+    max_anchor = max(
+        (b.anchor_offset_samples for b in (*accent_pool, *resolved_normal)),
+        default=0,
+    )
+    return LayerBank(
+        accent_pool=accent_pool,
+        normal_pool=resolved_normal,
+        max_anchor_offset_samples=max_anchor,
+    )
+
+
 def _build_atmospheric_layer_bank(
     layer: LayerDef,
     sample_rate: int,
@@ -633,23 +650,13 @@ def _build_atmospheric_layer_bank(
             render_rain_pulse(sample_rate, accent=1.0, params=layer.params, rng=rng)
             for _ in range(DEFAULT_RAIN_POOL_SIZE)
         )
-        max_anchor = max((b.anchor_offset_samples for b in (*accent_pool, *normal_pool)), default=0)
-        return LayerBank(
-            accent_pool=accent_pool,
-            normal_pool=normal_pool,
-            max_anchor_offset_samples=max_anchor,
-        )
+        return _make_layer_bank(accent_pool, normal_pool)
     if layer.engine == ENGINE_THUNDER:
         pool = tuple(
             render_thunder(sample_rate, accent=1.0, params=layer.params, rng=rng)
             for _ in range(DEFAULT_THUNDER_POOL_SIZE)
         )
-        max_anchor = max((b.anchor_offset_samples for b in pool), default=0)
-        return LayerBank(
-            accent_pool=pool,
-            normal_pool=pool,
-            max_anchor_offset_samples=max_anchor,
-        )
+        return _make_layer_bank(pool)
     return None
 
 
@@ -679,15 +686,7 @@ def _build_layer_bank(  # noqa: PLR0911, PLR0913
         normal_pool = tuple(
             load_wav_sample(p, sample_rate, anchor_ms=anchor_ms) for p in layer.normal_samples
         )
-        max_anchor = max(
-            (b.anchor_offset_samples for b in (*accent_pool, *normal_pool)),
-            default=0,
-        )
-        return LayerBank(
-            accent_pool=accent_pool,
-            normal_pool=normal_pool,
-            max_anchor_offset_samples=max_anchor,
-        )
+        return _make_layer_bank(accent_pool, normal_pool)
 
     if layer.engine == ENGINE_SLEIGH_BELLS:
         params = {**layer.params, "bpm": effective_bpm} if effective_bpm else dict(layer.params)
@@ -700,12 +699,7 @@ def _build_layer_bank(  # noqa: PLR0911, PLR0913
                 rng=rng,
             )
         )
-        max_anchor = max((b.anchor_offset_samples for b in pool), default=0)
-        return LayerBank(
-            accent_pool=pool,
-            normal_pool=pool,
-            max_anchor_offset_samples=max_anchor,
-        )
+        return _make_layer_bank(pool)
 
     if layer.engine == ENGINE_DRUM_808:
         accent_pool = tuple(
@@ -716,7 +710,7 @@ def _build_layer_bank(  # noqa: PLR0911, PLR0913
             render_drum_808(sample_rate, accent=1.0, params=layer.params, rng=rng)
             for _ in range(DEFAULT_DRUM_POOL_SIZE)
         )
-        return LayerBank(accent_pool=accent_pool, normal_pool=normal_pool)
+        return _make_layer_bank(accent_pool, normal_pool)
 
     atmospheric = _build_atmospheric_layer_bank(layer, sample_rate, rng)
     if atmospheric is not None:
@@ -733,19 +727,14 @@ def _build_layer_bank(  # noqa: PLR0911, PLR0913
             render_fm_bell(sample_rate, freq_hz=freq_hz, accent=1.0, params=layer.params, rng=rng)
             for _ in range(DEFAULT_DRUM_POOL_SIZE)
         )
-        return LayerBank(accent_pool=accent_pool, normal_pool=normal_pool)
+        return _make_layer_bank(accent_pool, normal_pool)
 
     if layer.engine == ENGINE_FORMANT_REED and not layer.key_sync:
         pool = tuple(
             render_formant_reed(sample_rate, freq_hz=None, accent=1.0, params=layer.params, rng=rng)
             for _ in range(DEFAULT_FORMANT_REED_POOL_SIZE)
         )
-        max_anchor = max((b.anchor_offset_samples for b in pool), default=0)
-        return LayerBank(
-            accent_pool=pool,
-            normal_pool=pool,
-            max_anchor_offset_samples=max_anchor,
-        )
+        return _make_layer_bank(pool)
 
     return _build_pitched_layer_bank(
         layer,

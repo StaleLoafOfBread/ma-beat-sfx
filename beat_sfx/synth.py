@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -11,6 +12,7 @@ import numpy as np
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
+from .audio_analysis import detect_peak_anchor
 from .const import (
     COWBELL_DECAY_MS,
     COWBELL_FREQ_HIGH_HZ,
@@ -27,6 +29,8 @@ from .const import (
     DEFAULT_FM_MOD_DECAY_MS,
     DEFAULT_FM_MOD_INDEX,
     DEFAULT_FM_RATIO,
+    DEFAULT_MAX_TEMPO_SCALE,
+    DEFAULT_MIN_TEMPO_SCALE,
     DEFAULT_OSC_ATTACK_MS,
     DEFAULT_OSC_DECAY_MS,
     DEFAULT_OSC_FREQ_HZ,
@@ -34,6 +38,8 @@ from .const import (
     DEFAULT_OSC_RELEASE_MS,
     DEFAULT_OSC_SUSTAIN,
     DEFAULT_RAIN_PULSE_DURATION_MS,
+    DEFAULT_RAMP_FLOOR,
+    DEFAULT_RAMP_POWER,
     DEFAULT_REED_DURATION_MS,
     DEFAULT_REED_FORMANTS,
     DEFAULT_REED_FREQ_HZ,
@@ -42,6 +48,8 @@ from .const import (
     DEFAULT_SLEIGH_PRE_SHAKE_MS,
     DEFAULT_SLEIGH_SHAKE_MS,
     DEFAULT_SLEIGH_TAIL_MS,
+    DEFAULT_TAIL_FADE_MS,
+    DEFAULT_TEMPO_REFERENCE_BPM,
     DEFAULT_THUNDER_CRACK_MS,
     DEFAULT_THUNDER_DURATION_MS,
     DRUM_CLAP_BURST_DECAY_MS,
@@ -56,23 +64,17 @@ from .const import (
     MIN_ACCENT,
     MS_PER_SECOND,
     NORMALIZATION_CEILING,
+    PHISEM_COLLISION_SCALE,
+    PHISEM_REF_SAMPLE_RATE,
     REED_KEY_SYNC_MAX_HZ,
     REED_KEY_SYNC_MIN_HZ,
-    SLEIGH_MAX_TEMPO_SCALE,
-    SLEIGH_MIN_TEMPO_SCALE,
-    SLEIGH_PEAK_RMS_WINDOW_MS,
-    SLEIGH_PEAK_SEARCH_AFTER_MS,
-    SLEIGH_PEAK_SEARCH_BEFORE_MS,
-    SLEIGH_PHISEM_COLLISION_SCALE,
     SLEIGH_PHISEM_FREQUENCIES_HZ,
     SLEIGH_PHISEM_GAINS,
     SLEIGH_PHISEM_NUM_BELLS_MAX,
     SLEIGH_PHISEM_NUM_BELLS_MIN,
     SLEIGH_PHISEM_RADIUS_44K,
-    SLEIGH_PHISEM_REF_SAMPLE_RATE,
     SLEIGH_PHISEM_SOUND_DECAY_44K,
     SLEIGH_PHISEM_VARY_FACTOR,
-    SLEIGH_REFERENCE_BPM,
     SLEIGH_WARM_FAST_DECAY_SEC,
     SLEIGH_WARM_FAST_WEIGHT,
     SLEIGH_WARM_FREQUENCIES_HZ,
@@ -149,44 +151,167 @@ def _bandpass_noise(
     return _normalize(shaped.astype(np.float32), 1.0)
 
 
-def _tempo_scale(bpm: float | None) -> float:
-    """Scale shake window length inversely with tempo so fast songs stay crisp."""
+@dataclass(frozen=True)
+class PhisemPreset:
+    """Acoustic parameters for a Perry Cook PhISEM parallel resonator preset."""
+
+    frequencies_hz: tuple[float, ...]
+    gains: tuple[float, ...]
+    radius_44k: float
+    sound_decay_44k: float
+    vary_factor: float
+    num_objects_min: float
+    num_objects_max: float
+    skip_eq: bool = False
+
+
+_SLEIGH_CLASSIC_PRESET = PhisemPreset(
+    frequencies_hz=SLEIGH_PHISEM_FREQUENCIES_HZ,
+    gains=SLEIGH_PHISEM_GAINS,
+    radius_44k=SLEIGH_PHISEM_RADIUS_44K,
+    sound_decay_44k=SLEIGH_PHISEM_SOUND_DECAY_44K,
+    vary_factor=SLEIGH_PHISEM_VARY_FACTOR,
+    num_objects_min=SLEIGH_PHISEM_NUM_BELLS_MIN,
+    num_objects_max=SLEIGH_PHISEM_NUM_BELLS_MAX,
+    skip_eq=False,
+)
+_SLEIGH_WARM_PRESET = PhisemPreset(
+    frequencies_hz=SLEIGH_WARM_FREQUENCIES_HZ,
+    gains=SLEIGH_WARM_GAINS,
+    radius_44k=SLEIGH_WARM_RADIUS_44K,
+    sound_decay_44k=SLEIGH_WARM_SOUND_DECAY_44K,
+    vary_factor=SLEIGH_WARM_VARY_FACTOR,
+    num_objects_min=SLEIGH_WARM_NUM_BELLS_MIN,
+    num_objects_max=SLEIGH_WARM_NUM_BELLS_MAX,
+    skip_eq=True,
+)
+
+
+def compute_tempo_scale(
+    bpm: float | None,
+    *,
+    reference_bpm: float = DEFAULT_TEMPO_REFERENCE_BPM,
+    min_scale: float = DEFAULT_MIN_TEMPO_SCALE,
+    max_scale: float = DEFAULT_MAX_TEMPO_SCALE,
+) -> float:
+    """
+    Scale transient window lengths inversely with tempo so fast songs stay articulate.
+
+    :param bpm: Track tempo in BPM, or ``None`` to use neutral scaling (``1.0``).
+    :param reference_bpm: Tempo at which scaling equals ``1.0``.
+    :param min_scale: Lower bound for the returned multiplier.
+    :param max_scale: Upper bound for the returned multiplier.
+    """
     if bpm is None or bpm <= 0.0 or not math.isfinite(bpm):
         return 1.0
-    return _clamp(
-        SLEIGH_REFERENCE_BPM / bpm,
-        SLEIGH_MIN_TEMPO_SCALE,
-        SLEIGH_MAX_TEMPO_SCALE,
-    )
+    return _clamp(reference_bpm / bpm, min_scale, max_scale)
 
 
-def _phisem_resonate(  # noqa: PLR0913
+def build_ramp_decay_envelope(  # noqa: PLR0913
+    pre_samples: int,
+    post_samples: int,
+    sample_rate: int,
+    *,
+    decay_stages: tuple[tuple[float, float], ...],
+    ramp_floor: float = DEFAULT_RAMP_FLOOR,
+    ramp_power: float = DEFAULT_RAMP_POWER,
+) -> NDArray[np.float64]:
+    """
+    Build a pre-anchor ramp leading into a multi-stage exponential decay envelope.
+
+    :param pre_samples: Number of samples before the anchor peak.
+    :param post_samples: Number of samples at and after the anchor peak.
+    :param sample_rate: Sample rate in Hz.
+    :param decay_stages: Pairs of ``(weight, decay_sec)`` summed for the decay segment.
+    :param ramp_floor: Starting amplitude of the pre-anchor ramp.
+    :param ramp_power: Exponent controlling pre-anchor ramp curvature.
+    """
+    pre = max(0, pre_samples)
+    post = max(0, post_samples)
+    energy = np.zeros(pre + post, dtype=np.float64)
+    if pre > 0:
+        ramp_x = np.linspace(0.0, 1.0, pre, endpoint=False, dtype=np.float64)
+        energy[:pre] = ramp_floor + (1.0 - ramp_floor) * (ramp_x**ramp_power)
+    if post > 0 and sample_rate > 0:
+        post_t = np.arange(post, dtype=np.float64) / float(sample_rate)
+        tail = np.zeros(post, dtype=np.float64)
+        for weight, decay_sec in decay_stages:
+            tail += weight * np.exp(-post_t / max(_MIN_EPS, decay_sec))
+        energy[pre:] = tail
+    return energy
+
+
+def apply_tail_fade(
+    samples: NDArray[np.float32],
+    sample_rate: int,
+    fade_ms: float = DEFAULT_TAIL_FADE_MS,
+) -> NDArray[np.float32]:
+    """
+    Apply a linear fade-out to the tail of a buffer to prevent truncation clicks.
+
+    :param samples: Mono float32 audio buffer to fade.
+    :param sample_rate: Sample rate in Hz.
+    :param fade_ms: Target fade-out duration in milliseconds.
+    """
+    if samples.size == 0 or sample_rate <= 0 or fade_ms <= 0.0:
+        return samples
+    fade_len = min(samples.size // 4, max(16, _ms_to_samples(fade_ms, sample_rate)))
+    if fade_len <= 0:
+        return samples
+    out = samples.copy()
+    out[-fade_len:] *= np.linspace(1.0, 0.0, fade_len, dtype=np.float32)
+    return out
+
+
+def render_buffer_pool(
+    renderer: Callable[[np.random.Generator], RenderBuffer],
+    count: int,
+    rng: np.random.Generator | None = None,
+) -> list[RenderBuffer]:
+    """
+    Pre-render a round-robin pool of varied buffers using ``renderer``.
+
+    :param renderer: Callable accepting a NumPy generator and returning one hit buffer.
+    :param count: Number of distinct buffers to render (minimum ``1``).
+    :param rng: Optional NumPy random generator for deterministic output.
+    """
+    gen = rng if rng is not None else np.random.default_rng()
+    pool_size = max(1, count)
+    return [renderer(gen) for _ in range(pool_size)]
+
+
+def render_phisem_shaker(  # noqa: PLR0913, PLR0917
     energy: NDArray[np.float64],
     sample_rate: int,
     anchor_idx: int,
-    num_bells: float,
+    num_objects: float,
     brightness: float,
+    preset: PhisemPreset,
     *,
     rng: np.random.Generator,
-    preset_freqs: tuple[float, ...] = SLEIGH_PHISEM_FREQUENCIES_HZ,
-    preset_gains: tuple[float, ...] = SLEIGH_PHISEM_GAINS,
-    radius_44k: float = SLEIGH_PHISEM_RADIUS_44K,
-    sound_decay_44k: float = SLEIGH_PHISEM_SOUND_DECAY_44K,
-    vary_factor: float = SLEIGH_PHISEM_VARY_FACTOR,
-    skip_eq: bool = False,
 ) -> NDArray[np.float32]:
-    """Run Perry Cook's PhISEM parallel resonator bank over a shake energy curve."""
+    """
+    Run Perry Cook's PhISEM parallel resonator bank over an excitation energy curve.
+
+    :param energy: Per-sample excitation energy envelope.
+    :param sample_rate: Target sample rate in Hz.
+    :param anchor_idx: Sample index forced to trigger a collision at the beat anchor.
+    :param num_objects: Effective colliding object count controlling hit density.
+    :param brightness: Normalized spectral brightness in ``[0.0, 1.0]``.
+    :param preset: Resonator bank acoustic preset.
+    :param rng: NumPy random generator for stochastic collisions and pitch jitter.
+    """
     total_samples = energy.size
-    rate_scale = SLEIGH_PHISEM_REF_SAMPLE_RATE / float(sample_rate)
-    radius = radius_44k**rate_scale
-    sound_decay = sound_decay_44k**rate_scale
-    base_prob = min(0.95, max(0.0, num_bells / SLEIGH_PHISEM_COLLISION_SCALE))
+    rate_scale = PHISEM_REF_SAMPLE_RATE / float(sample_rate)
+    radius = preset.radius_44k**rate_scale
+    sound_decay = preset.sound_decay_44k**rate_scale
+    base_prob = min(0.95, max(0.0, num_objects / PHISEM_COLLISION_SCALE))
     hit_prob = 1.0 - (1.0 - base_prob) ** rate_scale
 
     nyquist_limit = sample_rate * 0.46
-    bright_shift = 0.94 + 0.12 * brightness if skip_eq else 0.88 + 0.24 * brightness
-    base_freqs = [min(nyquist_limit, freq * bright_shift) for freq in preset_freqs]
-    gains = list(preset_gains)
+    bright_shift = 0.94 + 0.12 * brightness if preset.skip_eq else 0.88 + 0.24 * brightness
+    base_freqs = [min(nyquist_limit, freq * bright_shift) for freq in preset.frequencies_hz]
+    gains = list(preset.gains)
     two_pi_over_sr = _TWO_PI / float(sample_rate)
     a2 = radius * radius
     a1 = [-2.0 * radius * math.cos(two_pi_over_sr * freq) for freq in base_freqs]
@@ -210,7 +335,7 @@ def _phisem_resonate(  # noqa: PLR0913
             for m in range(n_modes):
                 f = min(
                     nyquist_limit,
-                    base_freqs[m] * (1.0 + vary_factor * float(jitters[n, m])),
+                    base_freqs[m] * (1.0 + preset.vary_factor * float(jitters[n, m])),
                 )
                 a1[m] = -2.0 * radius * math.cos(two_pi_over_sr * f)
         exc = snd_level
@@ -223,7 +348,7 @@ def _phisem_resonate(  # noqa: PLR0913
             acc += out
         raw[n] = acc
 
-    if skip_eq:
+    if preset.skip_eq:
         # Remove DC/low-frequency bias while preserving the 2.5 kHz body and 10 kHz sparkle.
         dc_removed = raw - np.mean(raw)
         return _highpass_diff(dc_removed.astype(np.float32), mix=1.0)
@@ -236,37 +361,6 @@ def _phisem_resonate(  # noqa: PLR0913
     if total_samples > 2:
         eq[2:] = raw[2:] - raw[:-2]
     return eq.astype(np.float32)
-
-
-def _detect_sleigh_peak_anchor(
-    samples: NDArray[np.float32],
-    sample_rate: int,
-    nominal_anchor: int,
-) -> int:
-    """
-    Locate the true sliding-RMS peak near ``nominal_anchor`` for a rendered sleigh-bell hit.
-
-    :param samples: Normalized mono float32 sleigh-bell audio.
-    :param sample_rate: Sample rate in Hz.
-    :param nominal_anchor: Pre-shake ramp end offset in samples.
-    """
-    if samples.size == 0 or sample_rate <= 0:
-        return nominal_anchor
-    window = max(1, _ms_to_samples(SLEIGH_PEAK_RMS_WINDOW_MS, sample_rate))
-    sq = samples.astype(np.float64) ** 2
-    kernel = np.ones(window, dtype=np.float64) / float(window)
-    rms = np.sqrt(np.convolve(sq, kernel, mode="same"))
-    lo = max(1, nominal_anchor - _ms_to_samples(SLEIGH_PEAK_SEARCH_BEFORE_MS, sample_rate))
-    hi = min(
-        samples.size,
-        nominal_anchor + _ms_to_samples(SLEIGH_PEAK_SEARCH_AFTER_MS, sample_rate) + 1,
-    )
-    if hi <= lo:
-        return nominal_anchor
-    rel_peak = int(np.argmax(rms[lo:hi]))
-    if float(rms[lo + rel_peak]) <= _MIN_EPS:
-        return nominal_anchor
-    return lo + rel_peak
 
 
 def render_sleigh_bells(
@@ -284,13 +378,15 @@ def render_sleigh_bells(
     :param sample_rate: Target sample rate in Hz.
     :param accent: Hit intensity from ``0.0`` (soft) to ``1.0`` (strong accent).
     :param params: Optional dictionary supporting ``shake_ms``, ``pre_shake_ms``,
-        ``tail_ms``, ``brightness``, and ``bpm``.
+        ``tail_ms``, ``brightness``, ``preset``, and ``bpm``.
     :param rng: Optional NumPy random generator for deterministic output.
     """
     cfg = params or {}
     gen = rng if rng is not None else np.random.default_rng()
     level = _clamp(accent, MIN_ACCENT, MAX_ACCENT)
-    scale = _tempo_scale(float(cfg["bpm"]) if "bpm" in cfg and cfg["bpm"] is not None else None)
+    scale = compute_tempo_scale(
+        float(cfg["bpm"]) if "bpm" in cfg and cfg["bpm"] is not None else None
+    )
 
     shake_ms = float(cfg.get("shake_ms", DEFAULT_SLEIGH_SHAKE_MS)) * scale
     pre_shake_ms = min(
@@ -308,58 +404,41 @@ def render_sleigh_bells(
     shake_samples = max(pre_samples + 1, _ms_to_samples(shake_ms, sample_rate))
     tail_samples = max(1, _ms_to_samples(tail_ms, sample_rate))
     total_samples = shake_samples + tail_samples
+    post_samples = total_samples - pre_samples
 
-    # Macro shake energy: pre-shake acceleration ramp, sharp snap on beat, fast settle tail.
-    energy = np.empty(total_samples, dtype=np.float64)
-    ramp_x = np.linspace(0.0, 1.0, pre_samples, endpoint=False, dtype=np.float64)
-    energy[:pre_samples] = 0.06 + 0.94 * (ramp_x**2.0)
-    post_len = total_samples - pre_samples
-    post_t = np.arange(post_len, dtype=np.float64) / float(sample_rate)
     is_warm = str(cfg.get("preset", "")).lower() == "warm"
+    preset = _SLEIGH_WARM_PRESET if is_warm else _SLEIGH_CLASSIC_PRESET
     if is_warm:
-        # Two-stage decay: sharp initial drop (-6 dB in ~25 ms) into a long airy shimmer tail.
+        # Two-stage decay: sharp initial drop into an airy shimmer tail, scaled down at fast BPM.
         decay_scale = min(1.0, scale)
-        fast_decay_sec = SLEIGH_WARM_FAST_DECAY_SEC * decay_scale
-        tail_decay_sec = SLEIGH_WARM_TAIL_DECAY_SEC * decay_scale
-        energy[pre_samples:] = SLEIGH_WARM_FAST_WEIGHT * np.exp(
-            -post_t / fast_decay_sec
-        ) + SLEIGH_WARM_TAIL_WEIGHT * np.exp(-post_t / tail_decay_sec)
-        num_bells = (
-            SLEIGH_WARM_NUM_BELLS_MIN
-            + (SLEIGH_WARM_NUM_BELLS_MAX - SLEIGH_WARM_NUM_BELLS_MIN) * level
-        )
-        rendered = _phisem_resonate(
-            energy,
-            sample_rate,
-            pre_samples,
-            num_bells,
-            brightness,
-            rng=gen,
-            preset_freqs=SLEIGH_WARM_FREQUENCIES_HZ,
-            preset_gains=SLEIGH_WARM_GAINS,
-            radius_44k=SLEIGH_WARM_RADIUS_44K,
-            sound_decay_44k=SLEIGH_WARM_SOUND_DECAY_44K,
-            vary_factor=SLEIGH_WARM_VARY_FACTOR,
-            skip_eq=True,
+        decay_stages: tuple[tuple[float, float], ...] = (
+            (SLEIGH_WARM_FAST_WEIGHT, SLEIGH_WARM_FAST_DECAY_SEC * decay_scale),
+            (SLEIGH_WARM_TAIL_WEIGHT, SLEIGH_WARM_TAIL_DECAY_SEC * decay_scale),
         )
     else:
         decay_sec = max(0.025, (tail_ms * 0.34) / MS_PER_SECOND)
-        energy[pre_samples:] = np.exp(-post_t / decay_sec)
-        num_bells = (
-            SLEIGH_PHISEM_NUM_BELLS_MIN
-            + (SLEIGH_PHISEM_NUM_BELLS_MAX - SLEIGH_PHISEM_NUM_BELLS_MIN) * level
-        )
-        rendered = _phisem_resonate(
-            energy, sample_rate, pre_samples, num_bells, brightness, rng=gen
-        )
+        decay_stages = ((1.0, decay_sec),)
 
-    # Apply a smooth tail fade-out over the last 10 ms to avoid truncation clicks.
-    fade_len = min(total_samples // 4, max(16, _ms_to_samples(10.0, sample_rate)))
-    rendered[-fade_len:] *= np.linspace(1.0, 0.0, fade_len, dtype=np.float32)
-
+    energy = build_ramp_decay_envelope(
+        pre_samples,
+        post_samples,
+        sample_rate,
+        decay_stages=decay_stages,
+    )
+    num_bells = preset.num_objects_min + (preset.num_objects_max - preset.num_objects_min) * level
+    rendered = render_phisem_shaker(
+        energy,
+        sample_rate,
+        pre_samples,
+        num_bells,
+        brightness,
+        preset,
+        rng=gen,
+    )
+    faded = apply_tail_fade(rendered, sample_rate)
     target_peak = NORMALIZATION_CEILING * (0.42 + 0.58 * level)
-    normalized = _normalize(rendered, target_peak)
-    anchor_offset = _detect_sleigh_peak_anchor(normalized, sample_rate, pre_samples)
+    normalized = _normalize(faded, target_peak)
+    anchor_offset = detect_peak_anchor(normalized, sample_rate, pre_samples)
     return RenderBuffer(
         samples=normalized,
         sample_rate=sample_rate,
@@ -383,12 +462,11 @@ def render_sleigh_bell_pool(
     :param params: Optional parameters forwarded to :func:`render_sleigh_bells`.
     :param rng: Optional NumPy random generator for deterministic pools.
     """
-    gen = rng if rng is not None else np.random.default_rng()
-    pool_size = max(1, count)
-    return [
-        render_sleigh_bells(sample_rate, accent=accent, params=params, rng=gen)
-        for _ in range(pool_size)
-    ]
+    return render_buffer_pool(
+        lambda gen: render_sleigh_bells(sample_rate, accent=accent, params=params, rng=gen),
+        count,
+        rng=rng,
+    )
 
 
 def render_fm_bell(
