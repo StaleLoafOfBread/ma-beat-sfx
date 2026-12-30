@@ -266,6 +266,80 @@ def test_all_zero_pattern_logs_warning(tmp_path: Path, caplog: pytest.LogCapture
     assert any("all-zero pattern" in rec.message for rec in caplog.records)
 
 
+def test_formant_reed_pack_validation(tmp_path: Path) -> None:
+    """Valid formant_reed packs load; malformed formant or contour lists are rejected."""
+    (tmp_path / "valid_reed.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "id": "valid_reed",
+                "name": "Valid Reed",
+                "bpm_bounds": {"min": 80, "max": 140},
+                "layers": [
+                    {
+                        "type": "synth",
+                        "engine": "formant_reed",
+                        "subdivision": 1,
+                        "pattern": [1.0, 0.0, 0.5, 0.0],
+                        "params": {
+                            "freq_hz": 110,
+                            "pitch_contour": [[0.0, 1.0], [1.0, 0.85]],
+                            "amp_envelope": [[0.0, 0.0], [0.1, 1.0], [1.0, 0.0]],
+                            "formants": [[320, 120, 1.0], [820, 240, 0.8]],
+                            "splutter": 0.25,
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "bad_reed_formants.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "id": "bad_reed_formants",
+                "name": "Bad Reed Formants",
+                "bpm_bounds": {"min": 80, "max": 140},
+                "layers": [
+                    {
+                        "type": "synth",
+                        "engine": "formant_reed",
+                        "subdivision": 1,
+                        "pattern": [1.0],
+                        "params": {"formants": [[-10, 100, 1.0]]},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "bad_reed_contour.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "id": "bad_reed_contour",
+                "name": "Bad Reed Contour",
+                "bpm_bounds": {"min": 80, "max": 140},
+                "layers": [
+                    {
+                        "type": "synth",
+                        "engine": "formant_reed",
+                        "subdivision": 1,
+                        "pattern": [1.0],
+                        "params": {"pitch_contour": [[0.8, 1.0], [0.2, 0.9]]},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    packs = load_packs(tmp_path)
+    assert "valid_reed" in packs
+    assert "bad_reed_formants" not in packs
+    assert "bad_reed_contour" not in packs
+
+
 def _write_sine_wav(path: Path, sample_rate: int, duration_sec: float) -> None:
     """Write a short mono 16-bit PCM sine wave fixture."""
     num_frames = round(sample_rate * duration_sec)

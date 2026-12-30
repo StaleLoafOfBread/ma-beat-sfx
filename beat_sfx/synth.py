@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -33,6 +34,9 @@ from .const import (
     DEFAULT_OSC_RELEASE_MS,
     DEFAULT_OSC_SUSTAIN,
     DEFAULT_RAIN_PULSE_DURATION_MS,
+    DEFAULT_REED_DURATION_MS,
+    DEFAULT_REED_FORMANTS,
+    DEFAULT_REED_FREQ_HZ,
     DEFAULT_SLEIGH_BRIGHTNESS,
     DEFAULT_SLEIGH_POOL_SIZE,
     DEFAULT_SLEIGH_PRE_SHAKE_MS,
@@ -52,6 +56,8 @@ from .const import (
     MIN_ACCENT,
     MS_PER_SECOND,
     NORMALIZATION_CEILING,
+    REED_KEY_SYNC_MAX_HZ,
+    REED_KEY_SYNC_MIN_HZ,
     SLEIGH_MAX_TEMPO_SCALE,
     SLEIGH_MIN_TEMPO_SCALE,
     SLEIGH_PHISEM_COLLISION_SCALE,
@@ -1121,4 +1127,390 @@ def render_thunder(
         samples=_normalize(stereo.astype(np.float32), target_peak),
         sample_rate=sample_rate,
         anchor_offset_samples=max(1, _ms_to_samples(4.0, sample_rate)),
+    )
+
+
+@dataclass(frozen=True)
+class _ReedSpec:
+    """Parameterized physical-modeling profile for a lip-reed and formant cavity voice."""
+
+    duration_ms: float
+    anchor_frac: float
+    base_hz: float
+    pitch_t: tuple[float, ...]
+    pitch_ratio: tuple[float, ...]
+    env_t: tuple[float, ...]
+    env_amp: tuple[float, ...]
+    formants: tuple[tuple[float, float, float], ...]
+    low_hz: float
+    high_hz: float
+    sharpness: float
+    asymmetry: float
+    jitter: float
+    jitter_hz: float
+    flutter_hz: float
+    flutter: float
+    air_noise: float
+    air_low_hz: float
+    air_high_hz: float
+    splutter: float
+    reverb: float
+    tail_ms: float
+    drive: float
+
+
+def _parse_breakpoints(
+    raw: Any, default: tuple[tuple[float, float], ...]
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Parse ``[[t, value], ...]`` breakpoints into sorted parallel tuples."""
+    if not isinstance(raw, list) or len(raw) < 2:
+        return tuple(p[0] for p in default), tuple(p[1] for p in default)
+    pairs: list[tuple[float, float]] = []
+    for item in raw:
+        if isinstance(item, (list, tuple)) and len(item) == 2:
+            t_val = _clamp(float(item[0]), 0.0, 1.0)
+            pairs.append((t_val, float(item[1])))
+    if len(pairs) < 2:
+        return tuple(p[0] for p in default), tuple(p[1] for p in default)
+    pairs.sort(key=lambda pair: pair[0])
+    return tuple(p[0] for p in pairs), tuple(p[1] for p in pairs)
+
+
+def _parse_formants(raw: Any) -> tuple[tuple[float, float, float], ...]:
+    """Parse ``[[freq_hz, bw_hz, gain], ...]`` formant definitions with defaults."""
+    if not isinstance(raw, list) or not raw:
+        return DEFAULT_REED_FORMANTS
+    parsed: list[tuple[float, float, float]] = []
+    for item in raw:
+        if isinstance(item, (list, tuple)) and len(item) == 3:
+            freq_hz = max(30.0, float(item[0]))
+            bw_hz = max(20.0, float(item[1]))
+            gain = max(0.0, float(item[2]))
+            parsed.append((freq_hz, bw_hz, gain))
+    return tuple(parsed) if parsed else DEFAULT_REED_FORMANTS
+
+
+def _parse_reed_spec(cfg: dict[str, Any]) -> _ReedSpec:
+    """Build a bounded :class:`_ReedSpec` from user-provided synth parameters."""
+    base_hz = max(25.0, float(cfg.get("freq_hz", DEFAULT_REED_FREQ_HZ)))
+    if "pitch_contour" in cfg:
+        pitch_t, pitch_ratio = _parse_breakpoints(cfg["pitch_contour"], ((0.0, 1.0), (1.0, 0.92)))
+    elif "end_hz" in cfg:
+        end_ratio = _clamp(float(cfg["end_hz"]) / base_hz, 0.2, 4.0)
+        pitch_t, pitch_ratio = (0.0, 1.0), (1.0, end_ratio)
+    else:
+        pitch_t, pitch_ratio = (0.0, 1.0), (1.0, 0.92)
+
+    default_env = ((0.0, 0.0), (0.08, 1.0), (0.75, 0.75), (1.0, 0.0))
+    env_t, env_amp = _parse_breakpoints(cfg.get("amp_envelope"), default_env)
+    reverb = _clamp(float(cfg.get("reverb", 0.0)), 0.0, 1.0)
+    raw_tail = cfg.get("tail_ms")
+    tail_ms = max(0.0, float(raw_tail)) if raw_tail is not None else 1400.0 * reverb
+
+    air_low_hz = max(80.0, float(cfg.get("air_low_hz", 1000.0)))
+    air_high_hz = max(air_low_hz + 100.0, float(cfg.get("air_high_hz", 3600.0)))
+    low_hz = max(40.0, float(cfg.get("low_hz", 140.0)))
+    high_hz = max(low_hz + 100.0, float(cfg.get("high_hz", 3600.0)))
+
+    return _ReedSpec(
+        duration_ms=max(20.0, float(cfg.get("duration_ms", DEFAULT_REED_DURATION_MS))),
+        anchor_frac=_clamp(float(cfg.get("anchor_frac", 0.06)), 0.0, 0.95),
+        base_hz=base_hz,
+        pitch_t=pitch_t,
+        pitch_ratio=pitch_ratio,
+        env_t=env_t,
+        env_amp=tuple(_clamp(a, 0.0, 1.5) for a in env_amp),
+        formants=_parse_formants(cfg.get("formants")),
+        low_hz=low_hz,
+        high_hz=high_hz,
+        sharpness=_clamp(float(cfg.get("sharpness", 14.0)), 1.0, 40.0),
+        asymmetry=_clamp(float(cfg.get("asymmetry", 0.24)), 0.15, 0.70),
+        jitter=_clamp(float(cfg.get("jitter", 0.06)), 0.0, 0.50),
+        jitter_hz=_clamp(float(cfg.get("jitter_hz", 32.0)), 5.0, 80.0),
+        flutter_hz=_clamp(float(cfg.get("flutter_hz", 16.0)), 2.0, 60.0),
+        flutter=_clamp(float(cfg.get("flutter", 0.20)), 0.0, 0.85),
+        air_noise=_clamp(float(cfg.get("air_noise", 0.20)), 0.0, 3.0),
+        air_low_hz=air_low_hz,
+        air_high_hz=air_high_hz,
+        splutter=_clamp(float(cfg.get("splutter", 0.0)), 0.0, 1.0),
+        reverb=reverb,
+        tail_ms=tail_ms,
+        drive=_clamp(float(cfg.get("drive", 1.8)), 0.5, 4.0),
+    )
+
+
+def _smooth_random_curve(
+    num_samples: int,
+    sample_rate: int,
+    cutoff_hz: float,
+    rng: np.random.Generator,
+) -> NDArray[np.float64]:
+    """Generate a smooth unit-std random modulation curve band-limited to ``cutoff_hz``."""
+    raw = rng.standard_normal(num_samples)
+    spectrum = np.fft.rfft(raw)
+    freqs = np.fft.rfftfreq(num_samples, d=1.0 / float(sample_rate))
+    rolloff = 1.0 / (1.0 + (freqs / max(1.0, cutoff_hz)) ** 4)
+    curve = np.fft.irfft(spectrum * rolloff, n=num_samples)
+    std = float(np.std(curve))
+    return curve / std if std > _MIN_EPS else np.zeros(num_samples, dtype=np.float64)
+
+
+def _fold_reed_freq(freq_hz: float, target_min: float, target_max: float) -> float:
+    """Fold a key-synced frequency into the natural reed register by octaves."""
+    hz = max(20.0, float(freq_hz))
+    for _ in range(8):
+        if hz < target_min:
+            hz *= 2.0
+        elif hz > target_max:
+            hz *= 0.5
+        else:
+            break
+    return hz
+
+
+def _build_reed_contour(
+    num_samples: int,
+    sample_rate: int,
+    spec: _ReedSpec,
+    effective_base_hz: float,
+    *,
+    rng: np.random.Generator,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Return instantaneous frequency (Hz) and amplitude envelope arrays for a reed voice."""
+    frac = np.linspace(0.0, 1.0, num_samples, dtype=np.float64)
+    f0_base = np.interp(frac, spec.pitch_t, spec.pitch_ratio) * effective_base_hz
+    jitter = _smooth_random_curve(num_samples, sample_rate, spec.jitter_hz, rng)
+    f0 = np.clip(f0_base * (1.0 + spec.jitter * jitter), 32.0, 520.0)
+
+    amp_env = np.interp(frac, spec.env_t, spec.env_amp)
+    t = np.arange(num_samples, dtype=np.float64) / float(sample_rate)
+    flutter_hz = spec.flutter_hz * float(rng.uniform(0.84, 1.16))
+    flutter_jitter = _smooth_random_curve(num_samples, sample_rate, 14.0, rng)
+    flutter_phase = _TWO_PI * flutter_hz * t + 0.55 * flutter_jitter
+    flutter_mod = 1.0 - spec.flutter * (0.5 + 0.5 * np.sin(flutter_phase))
+    shimmer = np.clip(
+        1.0 + 0.22 * _smooth_random_curve(num_samples, sample_rate, 28.0, rng), 0.3, 1.5
+    )
+    return f0, amp_env * flutter_mod * shimmer
+
+
+def _lip_reed_excitation(
+    f0: NDArray[np.float64],
+    sample_rate: int,
+    spec: _ReedSpec,
+    rng: np.random.Generator,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Generate asymmetric lip-reed pulse train and normalized opening gate."""
+    phase = np.cumsum(f0 / float(sample_rate)) % 1.0
+    # Skew phase so each cycle opens rapidly and closes abruptly.
+    skew = _clamp(spec.asymmetry * float(rng.uniform(0.90, 1.10)), 0.15, 0.70)
+    warped = np.where(phase < skew, 0.5 * phase / skew, 0.5 + 0.5 * (phase - skew) / (1.0 - skew))
+    # Sharp impulse spike + closing-edge derivative preserves rich upper-mid harmonics.
+    gate = np.exp(-spec.sharpness * (1.0 - np.cos(_TWO_PI * warped)))
+    snap = np.empty_like(gate)
+    snap[0] = 0.0
+    snap[1:] = gate[1:] - gate[:-1]
+    saw_edge = 2.0 * warped - 1.0
+    pulse = 0.55 * (gate - float(np.mean(gate))) + 1.45 * snap + 0.18 * saw_edge
+    pulse_peak = float(np.max(np.abs(pulse)))
+    if pulse_peak > _MIN_EPS:
+        pulse = pulse / pulse_peak
+    # Soft sub-harmonic modulation adds organic rough texture.
+    sub_phase = (0.5 * np.cumsum(f0 / float(sample_rate))) % 1.0
+    sub_mod = 0.85 + 0.30 * np.sin(_TWO_PI * sub_phase)
+    return pulse * sub_mod, gate
+
+
+def _apply_formant_cavity(
+    signal: NDArray[np.float64],
+    sample_rate: int,
+    spec: _ReedSpec,
+    brightness: float,
+) -> NDArray[np.float64]:
+    """Filter excitation through parallel cavity formants and high/low-pass bounds."""
+    n = signal.size
+    spectrum = np.fft.rfft(signal)
+    freqs = np.fft.rfftfreq(n, d=1.0 / float(sample_rate))
+    freq_shift = 0.86 + 0.28 * _clamp(brightness, 0.0, 1.0)
+
+    transfer = np.zeros_like(freqs)
+    for fc_hz, bw_hz, gain in spec.formants:
+        fc = min(sample_rate * 0.45, fc_hz * freq_shift)
+        bw = max(30.0, bw_hz)
+        # Complex-magnitude Lorentzian resonance matching a 2-pole acoustic cavity mode.
+        denom = np.sqrt(1.0 + ((freqs - fc) / (0.5 * bw)) ** 2)
+        transfer += gain / denom
+
+    hp_mask = (freqs**4) / (freqs**4 + spec.low_hz**4)
+    lp_hz = min(sample_rate * 0.46, spec.high_hz * (0.75 + 0.50 * _clamp(brightness, 0.0, 1.0)))
+    lp_mask = 1.0 / (1.0 + (freqs / max(200.0, lp_hz)) ** 4)
+    return np.fft.irfft(spectrum * transfer * hp_mask * lp_mask, n=n)
+
+
+def _add_reed_turbulence(
+    arrays: tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]],
+    sample_rate: int,
+    spec: _ReedSpec,
+    *,
+    rng: np.random.Generator,
+) -> NDArray[np.float64]:
+    """Layer pulse-gated turbulent airflow noise and optional droplet/spray transients."""
+    body, gate, env = arrays
+    n = body.size
+    sr_f = float(sample_rate)
+    out = body.copy()
+
+    # Pulse-gated airflow noise breathes directly with each reed opening cycle.
+    air = _bandpass_noise(n, sample_rate, spec.air_low_hz, spec.air_high_hz, rng).astype(np.float64)
+    air_amount = spec.air_noise * (0.75 + 0.55 * spec.splutter)
+    out += air * (0.28 + 0.72 * gate) * env * air_amount
+
+    if spec.splutter <= 0.01:
+        return out
+
+    # Micro-bubble chirps clustered inside the active envelope.
+    num_chirps = min(36, max(1, round((2.0 + 18.0 * spec.splutter) * (n / (0.35 * sr_f)))))
+    for _ in range(num_chirps):
+        pop_ms = float(rng.uniform(3.0, 11.5))
+        pop_n = min(n, max(12, _ms_to_samples(pop_ms, sample_rate)))
+        if pop_n >= n:
+            continue
+        start = int(rng.integers(0, n - pop_n))
+        t_pop = np.arange(pop_n, dtype=np.float64) / sr_f
+        f_start = float(rng.uniform(420.0, 1650.0))
+        f_end = f_start * float(rng.uniform(1.6, 2.8))
+        pop_phase = np.cumsum(np.linspace(f_start, f_end, pop_n) / sr_f)
+        pop_env = np.exp(-t_pop / max(0.0008, (pop_ms * 0.30) / MS_PER_SECOND))
+        local_w = float(env[start + pop_n // 2])
+        out[start : start + pop_n] += (
+            np.sin(_TWO_PI * pop_phase)
+            * pop_env
+            * local_w
+            * spec.splutter
+            * float(rng.uniform(0.16, 0.42))
+        )
+
+    # Short high-frequency burst transients for textured spray/crackle.
+    num_bursts = min(64, max(2, round((4.0 + 36.0 * spec.splutter) * (n / (0.35 * sr_f)))))
+    for _ in range(num_bursts):
+        sp_ms = float(rng.uniform(1.5, 9.0))
+        sp_n = min(n, max(10, _ms_to_samples(sp_ms, sample_rate)))
+        if sp_n >= n:
+            continue
+        start = int(rng.integers(0, n - sp_n))
+        lo = float(rng.uniform(2200.0, 4400.0))
+        hi = float(rng.uniform(lo + 1000.0, min(8600.0, sr_f * 0.46)))
+        spray = _bandpass_noise(sp_n, sample_rate, lo, hi, rng).astype(np.float64)
+        t_sp = np.arange(sp_n, dtype=np.float64) / sr_f
+        sp_env = np.exp(-t_sp / max(0.0005, (sp_ms * 0.34) / MS_PER_SECOND))
+        local_w = float(env[start + sp_n // 2])
+        out[start : start + sp_n] += (
+            spray * sp_env * local_w * spec.splutter * float(rng.uniform(0.35, 0.90))
+        )
+
+    return out
+
+
+def _apply_room_reverb(
+    dry: NDArray[np.float64],
+    sample_rate: int,
+    wet_mix: float,
+    tail_ms: float,
+    rng: np.random.Generator,
+) -> NDArray[np.float64]:
+    """Convolve mono audio with a synthetic damped hall impulse response via FFT."""
+    if wet_mix <= 0.01 or tail_ms <= 20.0:
+        return dry
+    tail_n = max(64, _ms_to_samples(tail_ms, sample_rate))
+    ir_t = np.arange(tail_n, dtype=np.float64) / float(sample_rate)
+    decay_sec = max(0.18, (tail_ms * 0.28) / MS_PER_SECOND)
+    ir = rng.standard_normal(tail_n) * np.exp(-ir_t / decay_sec)
+    # Early reflections shape a natural hall slap.
+    for delay_ms, gain in ((19.0, 0.55), (37.0, 0.42), (61.0, 0.30), (93.0, 0.22)):
+        idx = _ms_to_samples(delay_ms, sample_rate)
+        if idx < tail_n:
+            ir[idx] += gain * float(rng.choice([-1.0, 1.0]))
+    ir_spec = np.fft.rfft(ir)
+    ir_freqs = np.fft.rfftfreq(tail_n, d=1.0 / float(sample_rate))
+    ir_lp = 1.0 / (1.0 + (ir_freqs / 1650.0) ** 3)
+    ir_hp = (ir_freqs**2) / (ir_freqs**2 + 95.0**2)
+    ir = np.fft.irfft(ir_spec * ir_lp * ir_hp, n=tail_n)
+    ir_rms = float(np.sqrt(np.mean(ir * ir)))
+    if ir_rms > _MIN_EPS:
+        ir = ir / (ir_rms * 8.0)
+
+    total_n = dry.size + tail_n
+    nfft = 1 << (total_n - 1).bit_length()
+    wet = np.fft.irfft(np.fft.rfft(dry, n=nfft) * np.fft.rfft(ir, n=nfft), n=nfft)[:total_n]
+    padded = np.zeros(total_n, dtype=np.float64)
+    padded[: dry.size] = dry
+    return np.asarray(padded * (1.0 - 0.35 * wet_mix) + wet * wet_mix, dtype=np.float64)
+
+
+def render_formant_reed(
+    sample_rate: int,
+    freq_hz: float | None = None,
+    accent: float = 1.0,
+    params: dict[str, Any] | None = None,
+    rng: np.random.Generator | None = None,
+) -> RenderBuffer:
+    """
+    Synthesize organic lip-reed, brass, vocal, and textured cavity sounds.
+
+    Models an asymmetric vibrating reed with pitch/amplitude jitter, parallel Lorentzian
+    formant filters, pulse-gated airflow turbulence, optional bubble/spray transients,
+    and optional FFT hall reverb.
+
+    :param sample_rate: Target sample rate in Hz.
+    :param freq_hz: Optional target fundamental in Hz (used when ``key_sync`` is enabled);
+        folded into ``[REED_KEY_SYNC_MIN_HZ, REED_KEY_SYNC_MAX_HZ]`` by octaves.
+    :param accent: Hit intensity from ``0.0`` (soft) to ``1.0`` (strong accent).
+    :param params: Optional dict configuring ``freq_hz``, ``end_hz``, ``duration_ms``,
+        ``anchor_frac``, ``pitch_contour`` (``[[t, ratio], ...]``), ``amp_envelope``
+        (``[[t, amp], ...]``), ``formants`` (``[[hz, bw, gain], ...]``), ``low_hz``,
+        ``high_hz``, ``brightness``, ``sharpness``, ``asymmetry``, ``jitter``,
+        ``jitter_hz``, ``flutter_hz``, ``flutter``, ``air_noise``, ``air_low_hz``,
+        ``air_high_hz``, ``splutter``, ``reverb``, ``tail_ms``, and ``drive``.
+    :param rng: Optional NumPy random generator for deterministic output.
+    """
+    cfg = params or {}
+    gen = rng if rng is not None else np.random.default_rng()
+    level = _clamp(accent, MIN_ACCENT, MAX_ACCENT)
+    spec = _parse_reed_spec(cfg)
+
+    if freq_hz is not None and freq_hz > 0.0:
+        effective_base_hz = _fold_reed_freq(freq_hz, REED_KEY_SYNC_MIN_HZ, REED_KEY_SYNC_MAX_HZ)
+    else:
+        effective_base_hz = spec.base_hz * float(gen.uniform(0.92, 1.08))
+
+    duration_ms = spec.duration_ms * float(gen.uniform(0.92, 1.08))
+    num_samples = max(64, _ms_to_samples(duration_ms, sample_rate))
+    brightness = _clamp(float(cfg.get("brightness", 0.5)) * (0.85 + 0.30 * level), 0.1, 1.0)
+
+    f0, env = _build_reed_contour(num_samples, sample_rate, spec, effective_base_hz, rng=gen)
+    pulse, gate = _lip_reed_excitation(f0, sample_rate, spec, gen)
+    cavity = _apply_formant_cavity(pulse, sample_rate, spec, brightness)
+    body_peak = float(np.max(np.abs(cavity)))
+    if body_peak > _MIN_EPS:
+        cavity = cavity / body_peak
+    shaped = np.tanh(cavity * env * spec.drive)
+    combined = _add_reed_turbulence((shaped, gate, env), sample_rate, spec, rng=gen)
+
+    # Smooth micro-fades at body edges prevent clicks before reverb tailing.
+    fade_in = min(num_samples // 6, max(16, _ms_to_samples(4.0, sample_rate)))
+    fade_out = min(num_samples // 4, max(24, _ms_to_samples(14.0, sample_rate)))
+    combined[:fade_in] *= np.linspace(0.0, 1.0, fade_in, endpoint=False)
+    combined[-fade_out:] *= np.linspace(1.0, 0.0, fade_out, endpoint=True)
+
+    output = _apply_room_reverb(combined, sample_rate, spec.reverb, spec.tail_ms, gen)
+    if spec.reverb > 0.01:
+        tail_fade = min(output.size // 4, max(32, _ms_to_samples(80.0, sample_rate)))
+        output[-tail_fade:] *= np.linspace(1.0, 0.0, tail_fade, endpoint=True)
+
+    anchor_samples = min(max(0, round(num_samples * spec.anchor_frac)), output.size - 1)
+    target_peak = NORMALIZATION_CEILING * (0.42 + 0.58 * level)
+    return RenderBuffer(
+        samples=_normalize(output.astype(np.float32), target_peak),
+        sample_rate=sample_rate,
+        anchor_offset_samples=anchor_samples,
     )

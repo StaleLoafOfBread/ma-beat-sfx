@@ -36,6 +36,7 @@ from beat_sfx.const import (  # noqa: E402
     DEFAULT_SAMPLE_RATE,
     ENGINE_DRUM_808,
     ENGINE_FM_BELL,
+    ENGINE_FORMANT_REED,
     ENGINE_NOISE_BED,
     ENGINE_OSC_ADSR,
     ENGINE_RAIN_PULSE,
@@ -59,6 +60,7 @@ from beat_sfx.synth import (  # noqa: E402
     NoiseBedGenerator,
     render_drum_808,
     render_fm_bell,
+    render_formant_reed,
     render_osc_adsr,
     render_rain_pulse,
     render_sleigh_bell_pool,
@@ -177,6 +179,15 @@ def _render_synth_hit(
         buf = render_rain_pulse(ctx.sample_rate, accent=accent, params=layer.params, rng=ctx.rng)
     elif layer.engine == ENGINE_THUNDER:
         buf = render_thunder(ctx.sample_rate, accent=accent, params=layer.params, rng=ctx.rng)
+    elif layer.engine == ENGINE_FORMANT_REED:
+        reed_freq = freq_hz if layer.key_sync else None
+        buf = render_formant_reed(
+            ctx.sample_rate,
+            freq_hz=reed_freq,
+            accent=accent,
+            params=layer.params,
+            rng=ctx.rng,
+        )
     return (buf, scale) if buf is not None else None
 
 

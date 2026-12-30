@@ -111,6 +111,7 @@ ENGINE_OSC_ADSR: Final[str] = "osc_adsr"
 ENGINE_NOISE_BED: Final[str] = "noise_bed"
 ENGINE_RAIN_PULSE: Final[str] = "rain_pulse"
 ENGINE_THUNDER: Final[str] = "thunder"
+ENGINE_FORMANT_REED: Final[str] = "formant_reed"
 VALID_SYNTH_ENGINES: Final[frozenset[str]] = frozenset(
     {
         ENGINE_SLEIGH_BELLS,
@@ -120,6 +121,7 @@ VALID_SYNTH_ENGINES: Final[frozenset[str]] = frozenset(
         ENGINE_NOISE_BED,
         ENGINE_RAIN_PULSE,
         ENGINE_THUNDER,
+        ENGINE_FORMANT_REED,
     }
 )
 
@@ -226,6 +228,18 @@ DEFAULT_RAIN_POOL_SIZE: Final[int] = 12
 DEFAULT_THUNDER_POOL_SIZE: Final[int] = 3
 DEFAULT_THUNDER_DURATION_MS: Final[float] = 2800.0
 DEFAULT_THUNDER_CRACK_MS: Final[float] = 140.0
+
+# Physical-modeling lip-reed and formant-cavity synthesizer defaults.
+DEFAULT_FORMANT_REED_POOL_SIZE: Final[int] = 6
+DEFAULT_REED_FREQ_HZ: Final[float] = 110.0
+DEFAULT_REED_DURATION_MS: Final[float] = 280.0
+REED_KEY_SYNC_MIN_HZ: Final[float] = 55.0
+REED_KEY_SYNC_MAX_HZ: Final[float] = 280.0
+DEFAULT_REED_FORMANTS: Final[tuple[tuple[float, float, float], ...]] = (
+    (320.0, 130.0, 1.0),
+    (750.0, 220.0, 0.75),
+    (1500.0, 450.0, 0.40),
+)
 
 # Oscillator ADSR defaults.
 DEFAULT_OSC_FREQ_HZ: Final[float] = 440.0

@@ -23,6 +23,7 @@ from .const import (
     DEFAULT_ENABLE_HUMANIZATION,
     DEFAULT_ENABLE_TONE_MATCH,
     DEFAULT_ENABLE_VOCAL_DUCKING,
+    DEFAULT_FORMANT_REED_POOL_SIZE,
     DEFAULT_RAIN_POOL_SIZE,
     DEFAULT_SAMPLE_RATE,
     DEFAULT_SLEIGH_POOL_SIZE,
@@ -33,6 +34,7 @@ from .const import (
     DYNAMICS_SMOOTH_RELEASE_MS,
     ENGINE_DRUM_808,
     ENGINE_FM_BELL,
+    ENGINE_FORMANT_REED,
     ENGINE_NOISE_BED,
     ENGINE_OSC_ADSR,
     ENGINE_RAIN_PULSE,
@@ -71,6 +73,7 @@ from .synth import (
     NoiseBedGenerator,
     render_drum_808,
     render_fm_bell,
+    render_formant_reed,
     render_osc_adsr,
     render_rain_pulse,
     render_sleigh_bell_pool,
@@ -626,6 +629,18 @@ def _build_layer_bank(  # noqa: PLR0911, PLR0913
         )
         return LayerBank(accent_pool=accent_pool, normal_pool=normal_pool)
 
+    if layer.engine == ENGINE_FORMANT_REED and not layer.key_sync:
+        pool = tuple(
+            render_formant_reed(sample_rate, freq_hz=None, accent=1.0, params=layer.params, rng=rng)
+            for _ in range(DEFAULT_FORMANT_REED_POOL_SIZE)
+        )
+        max_anchor = max((b.anchor_offset_samples for b in pool), default=0)
+        return LayerBank(
+            accent_pool=pool,
+            normal_pool=pool,
+            max_anchor_offset_samples=max_anchor,
+        )
+
     return _build_pitched_layer_bank(
         layer,
         sample_rate,
@@ -664,6 +679,10 @@ def _build_pitched_layer_bank(
             )
         elif layer.engine == ENGINE_OSC_ADSR:
             step_buffers[step_idx] = render_osc_adsr(
+                sample_rate, freq_hz=freq_hz, accent=accent, params=layer.params, rng=rng
+            )
+        elif layer.engine == ENGINE_FORMANT_REED:
+            step_buffers[step_idx] = render_formant_reed(
                 sample_rate, freq_hz=freq_hz, accent=accent, params=layer.params, rng=rng
             )
     return LayerBank(step_buffers=step_buffers)

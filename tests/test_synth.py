@@ -8,6 +8,7 @@ from beat_sfx.synth import (
     NoiseBedGenerator,
     render_drum_808,
     render_fm_bell,
+    render_formant_reed,
     render_osc_adsr,
     render_rain_pulse,
     render_sleigh_bell_pool,
@@ -109,3 +110,71 @@ def test_rain_pulse_and_thunder_render_stereo_finite() -> None:
         assert np.all(np.isfinite(buf.samples))
         assert float(np.max(np.abs(buf.samples))) <= 1.0
         assert float(np.max(np.abs(buf.samples))) > 0.05
+
+
+def test_formant_reed_engine_and_parameter_shaping() -> None:
+    """Generic formant_reed engine supports contours, formants, splutter, reverb, and key sync."""
+    rng = np.random.default_rng(31)
+    default_buf = render_formant_reed(SAMPLE_RATE, accent=0.95, rng=rng)
+    assert default_buf.samples.dtype == np.float32
+    assert default_buf.samples.ndim == 1
+    assert default_buf.samples.size > 0
+    assert default_buf.sample_rate == SAMPLE_RATE
+    assert np.all(np.isfinite(default_buf.samples))
+    assert 0.1 < float(np.max(np.abs(default_buf.samples))) <= 1.0
+
+    reverbed = render_formant_reed(
+        SAMPLE_RATE,
+        accent=0.95,
+        params={"duration_ms": 220, "reverb": 0.8, "tail_ms": 1200},
+        rng=rng,
+    )
+    assert reverbed.samples.size > default_buf.samples.size * 3
+
+    dry_buf = render_formant_reed(
+        SAMPLE_RATE,
+        accent=0.95,
+        params={
+            "freq_hz": 168,
+            "formants": [[350, 115, 1.3], [660, 180, 0.9]],
+            "low_hz": 165,
+            "high_hz": 3000,
+            "air_noise": 0.15,
+            "splutter": 0.0,
+        },
+        rng=rng,
+    )
+    splutter_buf = render_formant_reed(
+        SAMPLE_RATE,
+        accent=0.95,
+        params={
+            "freq_hz": 62,
+            "pitch_contour": [[0.0, 1.48], [0.5, 0.97], [1.0, 0.84]],
+            "amp_envelope": [[0.0, 0.0], [0.2, 0.9], [0.8, 1.0], [1.0, 0.0]],
+            "formants": [[180, 85, 0.7], [2400, 1200, 1.6], [4200, 1800, 1.3]],
+            "low_hz": 165,
+            "high_hz": 8600,
+            "air_noise": 2.0,
+            "air_low_hz": 1500,
+            "air_high_hz": 5400,
+            "splutter": 1.0,
+        },
+        rng=rng,
+    )
+
+    def _hf_ratio(samples: np.ndarray) -> float:
+        spec = np.abs(np.fft.rfft(samples.astype(np.float64))) ** 2
+        freqs = np.fft.rfftfreq(samples.size, d=1.0 / SAMPLE_RATE)
+        return float(np.sum(spec[freqs >= 2000.0])) / (float(np.sum(spec)) + 1e-12)
+
+    assert _hf_ratio(splutter_buf.samples) > _hf_ratio(dry_buf.samples) * 3.0
+
+    keyed = render_formant_reed(
+        SAMPLE_RATE,
+        freq_hz=98.0,
+        accent=0.85,
+        params={"end_hz": 78.0},
+        rng=rng,
+    )
+    assert np.all(np.isfinite(keyed.samples))
+    assert float(np.max(np.abs(keyed.samples))) <= 1.0

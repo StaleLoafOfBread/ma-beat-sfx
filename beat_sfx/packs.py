@@ -20,6 +20,7 @@ from .const import (
     DEFAULT_OCTAVE,
     ENGINE_DRUM_808,
     ENGINE_FM_BELL,
+    ENGINE_FORMANT_REED,
     ENGINE_NOISE_BED,
     ENGINE_OSC_ADSR,
     INT24_SIGN_BIT,
@@ -96,6 +97,19 @@ _NUMERIC_SYNTH_PARAMS: frozenset[str] = frozenset(
         "start_hz",
         "end_hz",
         "pitch_decay_ms",
+        "anchor_frac",
+        "sharpness",
+        "asymmetry",
+        "jitter",
+        "jitter_hz",
+        "flutter_hz",
+        "flutter",
+        "air_noise",
+        "air_low_hz",
+        "air_high_hz",
+        "splutter",
+        "reverb",
+        "drive",
     }
 )
 
@@ -397,6 +411,54 @@ def _parse_cooldown_bars(cooldown_bars: Any) -> int:
     return cooldown_bars
 
 
+def _validate_finite_number(value: Any, label: str) -> float:
+    """Validate that ``value`` is a finite int or float (rejecting booleans)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"Synth param {label} must be a finite number, got {value!r}")
+    return float(value)
+
+
+def _validate_breakpoint_list(value: Any, name: str) -> None:
+    """Validate a list of ``[time_frac, val]`` pairs with times in ``[0.0, 1.0]``."""
+    if not isinstance(value, list) or len(value) < 2:
+        raise ValueError(f"Synth param {name!r} must be a list of at least two [t, value] pairs")
+    prev_t = -1.0
+    for idx, pair in enumerate(value):
+        if not isinstance(pair, list) or len(pair) != 2:
+            raise ValueError(f"Synth param {name}[{idx}] must be a [t, value] pair")
+        t_val = _validate_finite_number(pair[0], f"{name}[{idx}][0]")
+        _validate_finite_number(pair[1], f"{name}[{idx}][1]")
+        if not (0.0 <= t_val <= 1.0):
+            raise ValueError(f"Synth param {name}[{idx}][0]={t_val} outside [0.0, 1.0]")
+        if t_val < prev_t:
+            raise ValueError(f"Synth param {name!r} times must be non-decreasing")
+        prev_t = t_val
+
+
+def _validate_formant_list(value: Any) -> None:
+    """Validate a list of ``[freq_hz, bandwidth_hz, gain]`` formant triples."""
+    if not isinstance(value, list) or not value:
+        raise ValueError("Synth param 'formants' must be a non-empty list of [hz, bw, gain] items")
+    for idx, item in enumerate(value):
+        if not isinstance(item, list) or len(item) != 3:
+            raise ValueError(f"Synth param formants[{idx}] must be [freq_hz, bw_hz, gain]")
+        freq_hz = _validate_finite_number(item[0], f"formants[{idx}][0]")
+        bw_hz = _validate_finite_number(item[1], f"formants[{idx}][1]")
+        _validate_finite_number(item[2], f"formants[{idx}][2]")
+        if freq_hz <= 0.0 or bw_hz <= 0.0:
+            raise ValueError(f"Synth param formants[{idx}] frequency and bandwidth must be > 0")
+
+
+def _validate_formant_reed_lists(params: dict[str, Any]) -> None:
+    """Validate structured list parameters accepted by the ``formant_reed`` engine."""
+    if "pitch_contour" in params:
+        _validate_breakpoint_list(params["pitch_contour"], "pitch_contour")
+    if "amp_envelope" in params:
+        _validate_breakpoint_list(params["amp_envelope"], "amp_envelope")
+    if "formants" in params:
+        _validate_formant_list(params["formants"])
+
+
 def _validate_synth_params(engine: str, params: dict[str, Any]) -> None:
     """Validate engine-specific mode/preset enums and numeric synth parameter types."""
     enum_spec = _SYNTH_ENUM_PARAMS.get(engine)
@@ -412,8 +474,10 @@ def _validate_synth_params(engine: str, params: dict[str, Any]) -> None:
         val = params[key]
         if key == "bpm" and val is None:
             continue
-        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
-            raise ValueError(f"Synth param {key!r} must be a finite number, got {val!r}")
+        _validate_finite_number(val, repr(key))
+
+    if engine == ENGINE_FORMANT_REED:
+        _validate_formant_reed_lists(params)
 
 
 def _parse_synth_layer(
