@@ -737,9 +737,9 @@ class BeatSfxProvider(MusicProvider):
             if flow_pos is not None:
                 item, elapsed_sec, flow_log_running = flow_pos
 
-        # Keep live CUSTOM overlays active while an unpaced flow stream pre-buffers before PLAYING.
+        # Keep live CUSTOM overlays active while an unpaced flow stream pre-buffers from IDLE.
         is_playing = queue.state == PlaybackState.PLAYING or (
-            queue_id is not None and flow_log_running
+            queue_id is not None and queue.state == PlaybackState.IDLE and flow_log_running
         )
 
         self._ensure_analysis_requested(item)

@@ -30,6 +30,7 @@ from beat_sfx.models import TrackTiming
 from beat_sfx.packs import load_packs
 from beat_sfx.scheduler import SchedulerConfig
 from beat_sfx.stream import OverlayStreamSession
+from music_assistant.helpers import ffmpeg as ffmpeg_helper
 from music_assistant.mass import MusicAssistant
 from music_assistant.models.music_provider import MusicProvider
 from tests import DOMAIN
@@ -49,7 +50,8 @@ async def test_sound_effects_and_http_stream(
     mass: MusicAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Loaded provider lists all built-in packs and serves a live WAV HTTP overlay stream."""
-    monkeypatch.setattr(beat_sfx_mod, "_server_supports_live_overlay", lambda _version="": False)
+    monkeypatch.delattr(ffmpeg_helper, "LiveOverlay", raising=False)
+    monkeypatch.setattr(mass, "version", "2.11.3")
     step = await mass.config.setup_provider(DOMAIN)
     assert step.result is not None
     provider = mass.get_provider(step.result["instance_id"])
@@ -137,7 +139,8 @@ async def test_sound_effects_and_live_custom_stream(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Live CUSTOM overlays isolate queues by queue_id and preserve leading silence."""
-    monkeypatch.setattr(beat_sfx_mod, "_server_supports_live_overlay", lambda _version="": True)
+    monkeypatch.setattr(ffmpeg_helper, "LiveOverlay", object, raising=False)
+    monkeypatch.setattr(mass, "version", "2.12.0b4")
     step = await mass.config.setup_provider(DOMAIN)
     assert step.result is not None
     provider = mass.get_provider(step.result["instance_id"])

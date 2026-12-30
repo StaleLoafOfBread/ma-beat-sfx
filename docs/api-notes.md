@@ -2,6 +2,8 @@
 
 Verified against `music-assistant/server@2.12.0b3` (commit `93a954f855afce605bb9347eacda4d65e212ae67`), `music-assistant/models@1.1.279`, and `music-assistant/community-catalog` `reserved_domains.json`.
 
+> **Update (`2.12.0b4+`):** Starting in `music-assistant/server` commit `56f309e5` (PR #9571), queue overlays also accept `StreamType.CUSTOM` raw PCM streams from `get_audio_stream()`, with `streamdetails.queue_id` populated per queue, leading silence preserved, and unpaced read-ahead buffering. `beat_sfx` uses live `StreamType.CUSTOM` when `ffmpeg.LiveOverlay` is present or the server version is `>= 2.12.0b4`, and keeps the `StreamType.HTTP` behavior documented below as an automatic fallback for `2.11.x` and `<= 2.12.0b3`.
+
 ---
 
 ## Key Architectural Findings & Plan Adjustments
