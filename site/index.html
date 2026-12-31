@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Beat SFX — Browser Pack Audition</title>
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <link rel="stylesheet" href="./styles.css" />
+    <script src="https://cdn.jsdelivr.net/pyodide/v0.27.5/full/pyodide.js" defer></script>
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <main class="container">
+      <header class="header">
+        <img src="./icon.svg" alt="Beat SFX" class="logo" />
+        <div>
+          <h1>Beat SFX</h1>
+          <p class="subtitle">
+            Preview JSON sound packs in your browser using the actual Python synth engine (Pyodide + NumPy).
+          </p>
+        </div>
+      </header>
+
+      <section class="card status-bar" aria-live="polite">
+        <span id="status-dot" class="dot loading"></span>
+        <span id="status-text">Loading Pyodide and NumPy…</span>
+      </section>
+
+      <div class="grid">
+        <section class="card">
+          <h2>Pack &amp; Timing</h2>
+
+          <label class="field">
+            <span>Sound Pack</span>
+            <select id="pack-select" disabled>
+              <option>Loading packs…</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Or upload a custom pack JSON</span>
+            <input id="pack-file" type="file" accept=".json,application/json" />
+          </label>
+
+          <div class="row">
+            <label class="field">
+              <span>BPM</span>
+              <input id="bpm-input" type="number" min="40" max="240" step="1" value="120" />
+            </label>
+
+            <label class="field">
+              <span>Musical Key</span>
+              <input id="key-input" type="text" value="G minor" placeholder="e.g. G minor" />
+            </label>
+
+            <label class="field">
+              <span>Bars (4/4)</span>
+              <input id="bars-input" type="number" min="2" max="32" step="1" value="8" />
+            </label>
+          </div>
+
+          <label class="field">
+            <span>Pack JSON (editable)</span>
+            <textarea id="pack-json" rows="12" spellcheck="false"></textarea>
+          </label>
+        </section>
+
+        <section class="card">
+          <h2>Music &amp; Playback</h2>
+
+          <label class="field">
+            <span>Backing Track</span>
+            <select id="music-select">
+              <option value="demo-chords">Built-in royalty-free synth loop (BPM/key synced)</option>
+              <option value="sfx-only">SFX only (no backing music)</option>
+              <option value="upload">Local audio file…</option>
+            </select>
+          </label>
+
+          <label id="music-file-wrap" class="field hidden">
+            <span>Upload audio file (MP3, WAV, OGG, M4A)</span>
+            <input id="music-file" type="file" accept="audio/*" />
+          </label>
+
+          <div class="sliders">
+            <label class="field">
+              <span>Music volume (Dry): <strong id="dry-val">75%</strong></span>
+              <input id="dry-gain" type="range" min="0" max="1" step="0.01" value="0.75" />
+            </label>
+
+            <label class="field">
+              <span>SFX volume (Wet): <strong id="wet-val">85%</strong></span>
+              <input id="wet-gain" type="range" min="0" max="1" step="0.01" value="0.85" />
+            </label>
+          </div>
+
+          <label class="checkbox">
+            <input id="loop-toggle" type="checkbox" checked />
+            <span>Loop playback</span>
+          </label>
+
+          <div class="actions">
+            <button id="render-btn" type="button" class="primary" disabled>Render &amp; Play</button>
+            <button id="stop-btn" type="button" disabled>Stop</button>
+          </div>
+
+          <div class="meta" id="render-meta"></div>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>
