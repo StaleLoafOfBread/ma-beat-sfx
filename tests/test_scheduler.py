@@ -774,3 +774,47 @@ def test_live_pcm_session_preserves_leading_silence_without_header_or_gate(
     assert seen_times == pytest.approx([0.0, 0.05, 0.10], abs=1e-6)
     assert sleep_calls == []
     assert session._closed  # noqa: SLF001
+
+
+def test_async_initial_bank_emits_silent_keepalive_while_building(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Slow initial voice-bank builds yield a silent keepalive chunk before rendering audio."""
+    import threading  # noqa: PLC0415
+
+    release = threading.Event()
+    real_build = stream_mod.build_voice_bank
+
+    def _slow_build(*args: Any, **kwargs: Any) -> sched_mod.VoiceBank:
+        release.wait(timeout=2.0)
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr(stream_mod, "build_voice_bank", _slow_build)
+    monkeypatch.setattr(stream_mod, "INITIAL_BANK_WAIT_SEC", 0.02)
+
+    pack = load_packs()["sleigh_bells"]
+    session = OverlayStreamSession(
+        pack=pack,
+        config_provider=lambda: SchedulerConfig(sample_rate=SAMPLE_RATE),
+        timing_provider=lambda: TrackTiming(
+            track_key="t1", bpm=120.0, elapsed_sec=0.0, is_playing=True
+        ),
+        pace_realtime=False,
+        chunk_duration_ms=50,
+        async_initial_bank=True,
+    )
+
+    async def _run() -> tuple[bytes, bytes]:
+        gen = session.iter_pcm_chunks()
+        keepalive = await anext(gen)
+        release.set()
+        if session._bank_task is not None:  # noqa: SLF001
+            await session._bank_task  # noqa: SLF001
+        first_audio = await anext(gen)
+        await gen.aclose()
+        return keepalive, first_audio
+
+    keepalive, first_audio = asyncio.run(_run())
+    expected_pcm_bytes = round(0.05 * SAMPLE_RATE) * 2 * 2
+    assert keepalive == bytes(expected_pcm_bytes)
+    assert len(first_audio) == expected_pcm_bytes

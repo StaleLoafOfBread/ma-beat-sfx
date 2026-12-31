@@ -400,6 +400,7 @@ class BeatSfxProvider(MusicProvider):
             pace_realtime=False,
             queue_id=queue_id,
             task_creator=self.mass.create_task,
+            async_initial_bank=True,
         )
         matched = self._resolve_queue(pack_id, queue_id)
         if matched is not None and matched.state != PlaybackState.IDLE:

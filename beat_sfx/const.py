@@ -294,6 +294,9 @@ SESSION_IDLE_GRACE_SEC: Final[float] = 5.0
 STREAM_ROUTE_PREFIX: Final[str] = "/beat_sfx/stream"
 WAV_STREAM_UNKNOWN_SIZE: Final[int] = 0xFFFFFFFF
 STREAM_MAX_LEAD_SEC: Final[float] = 2.0
+# Wait briefly for the initial live overlay voice bank before emitting a silent keepalive chunk
+# so slow hardware stays safely below Music Assistant's 5 s LIVE_OVERLAY_TIMEOUT.
+INITIAL_BANK_WAIT_SEC: Final[float] = 1.0
 
 # Minimum Music Assistant version supporting live StreamType.CUSTOM raw PCM overlays.
 LIVE_OVERLAY_MIN_MAJOR: Final[int] = 2
