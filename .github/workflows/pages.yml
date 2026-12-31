@@ -1,0 +1,74 @@
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "beat_sfx/*.py"
+      - "beat_sfx/packs/*.json"
+      - "beat_sfx/icon.svg"
+      - "scripts/render_demo.py"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build static site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Assemble _site directory
+        run: |
+          mkdir -p _site/py/beat_sfx/packs _site/packs
+          cp site/* _site/
+          cp beat_sfx/icon.svg _site/icon.svg
+          cp beat_sfx/audio_analysis.py beat_sfx/const.py beat_sfx/models.py \
+             beat_sfx/music_theory.py beat_sfx/packs.py beat_sfx/scheduler.py \
+             beat_sfx/synth.py _site/py/beat_sfx/
+          cp scripts/render_demo.py _site/py/render_demo.py
+          cp beat_sfx/packs/*.json _site/packs/
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          packs_dir = Path("_site/packs")
+          index = []
+          for path in sorted(packs_dir.glob("*.json")):
+              data = json.loads(path.read_text(encoding="utf-8"))
+              index.append({
+                  "id": data.get("id", path.stem),
+                  "name": data.get("name", path.stem),
+                  "file": path.name,
+              })
+          (packs_dir / "index.json").write_text(
+              json.dumps(index, indent=2) + "\n", encoding="utf-8"
+          )
+          PY
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

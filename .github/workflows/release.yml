@@ -5,6 +5,10 @@ name: Auto patch release
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "site/**"
+      - ".github/workflows/pages.yml"
+      - ".github/workflows/release.yml"
 
 permissions: {}
 
