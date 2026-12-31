@@ -7,9 +7,9 @@ import inspect
 import math
 import struct
 import time
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import suppress
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -125,6 +125,7 @@ class OverlayStreamSession:
         pace_realtime: bool = True,
         chunk_duration_ms: int = CHUNK_DURATION_MS,
         queue_id: str | None = None,
+        task_creator: Callable[[Coroutine[Any, Any, None]], asyncio.Task[None]] | None = None,
     ) -> None:
         """
         Initialize an overlay stream session.
@@ -137,6 +138,8 @@ class OverlayStreamSession:
         :param chunk_duration_ms: Duration of each rendered PCM chunk in milliseconds.
         :param queue_id: Queue identifier for live ``StreamType.CUSTOM`` overlays, or ``None``
             for legacy HTTP WAV overlays.
+        :param task_creator: Optional task factory (e.g., ``mass.create_task``) for background
+            voice-bank builds; defaults to ``asyncio.create_task``.
         """
         self._pack = pack
         self._config_provider = config_provider
@@ -145,6 +148,7 @@ class OverlayStreamSession:
         self._pace_realtime = pace_realtime
         self._chunk_duration_ms = max(10, chunk_duration_ms)
         self._queue_id = queue_id
+        self._task_creator = task_creator or asyncio.create_task
         self._scheduler = PackScheduler(pack, config_provider())
         self._bank_task: asyncio.Task[None] | None = None
         self._pending_bank_key: VoiceBankKey | None = None
@@ -282,4 +286,4 @@ class OverlayStreamSession:
                 if self._pending_bank_key == desired_key:
                     self._pending_bank_key = None
 
-        self._bank_task = asyncio.create_task(_build())
+        self._bank_task = self._task_creator(_build())

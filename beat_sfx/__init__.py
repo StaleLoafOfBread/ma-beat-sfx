@@ -399,6 +399,7 @@ class BeatSfxProvider(MusicProvider):
             timing_provider=partial(self._resolve_timing, pack_id, queue_id),
             pace_realtime=False,
             queue_id=queue_id,
+            task_creator=self.mass.create_task,
         )
         matched = self._resolve_queue(pack_id, queue_id)
         if matched is not None and matched.state != PlaybackState.IDLE:
@@ -605,7 +606,7 @@ class BeatSfxProvider(MusicProvider):
         if retry_state is not None and time.monotonic() < retry_state[0]:
             return
         self._analysis_inflight.add(cache_key)
-        task = asyncio.create_task(
+        task = self.mass.create_task(
             self._fetch_audio_analysis(cache_key, item_id, provider_key, media_type)
         )
         self._analysis_tasks.add(task)
@@ -810,6 +811,7 @@ class BeatSfxProvider(MusicProvider):
             pack=pack,
             config_provider=self._scheduler_config,
             timing_provider=partial(self._resolve_timing, pack_id, None),
+            task_creator=self.mass.create_task,
         )
         matched = self._find_matching_queue(pack_id)
         if matched is not None and matched.state != PlaybackState.IDLE:
