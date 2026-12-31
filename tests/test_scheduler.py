@@ -783,7 +783,7 @@ def test_async_initial_bank_emits_silent_keepalive_while_building(
     import threading  # noqa: PLC0415
 
     release = threading.Event()
-    real_build = stream_mod.build_voice_bank
+    real_build = sched_mod.build_voice_bank
 
     def _slow_build(*args: Any, **kwargs: Any) -> sched_mod.VoiceBank:
         release.wait(timeout=2.0)
