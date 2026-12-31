@@ -7,9 +7,9 @@ import inspect
 import math
 import struct
 import time
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import suppress
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -18,6 +18,7 @@ from .const import (
     DEFAULT_BIT_DEPTH,
     DEFAULT_CHANNELS,
     DEFAULT_SAMPLE_RATE,
+    INITIAL_BANK_WAIT_SEC,
     MS_PER_SECOND,
     SILENCEREMOVE_GATE_AMPLITUDE,
     SILENCEREMOVE_GATE_DURATION_MS,
@@ -125,6 +126,8 @@ class OverlayStreamSession:
         pace_realtime: bool = True,
         chunk_duration_ms: int = CHUNK_DURATION_MS,
         queue_id: str | None = None,
+        task_creator: Callable[[Coroutine[Any, Any, None]], asyncio.Task[None]] | None = None,
+        async_initial_bank: bool = False,
     ) -> None:
         """
         Initialize an overlay stream session.
@@ -137,6 +140,10 @@ class OverlayStreamSession:
         :param chunk_duration_ms: Duration of each rendered PCM chunk in milliseconds.
         :param queue_id: Queue identifier for live ``StreamType.CUSTOM`` overlays, or ``None``
             for legacy HTTP WAV overlays.
+        :param task_creator: Optional task factory (e.g., ``mass.create_task``) for background
+            voice-bank builds; defaults to ``asyncio.create_task``.
+        :param async_initial_bank: Build the initial voice bank in the background and emit
+            silent keepalive chunks while waiting, avoiding Music Assistant's live timeout.
         """
         self._pack = pack
         self._config_provider = config_provider
@@ -145,6 +152,8 @@ class OverlayStreamSession:
         self._pace_realtime = pace_realtime
         self._chunk_duration_ms = max(10, chunk_duration_ms)
         self._queue_id = queue_id
+        self._task_creator = task_creator or asyncio.create_task
+        self._async_initial_bank = async_initial_bank
         self._scheduler = PackScheduler(pack, config_provider())
         self._bank_task: asyncio.Task[None] | None = None
         self._pending_bank_key: VoiceBankKey | None = None
@@ -158,10 +167,34 @@ class OverlayStreamSession:
             return self._timing_provider(stream_time_sec)
         return self._timing_provider()
 
+    def _swap_ready_bank(self) -> None:
+        """Install any completed background voice bank into the scheduler."""
+        if self._ready_bank is not None:
+            bank, ready_key = self._ready_bank
+            self._ready_bank = None
+            self._scheduler.swap_voice_bank(bank, ready_key)
+
+    async def _ensure_initial_bank_ready(self, timing: TrackTiming, cfg: SchedulerConfig) -> bool:
+        """Wait briefly for an async initial bank build; return False when still pending."""
+        self._maybe_start_bank_build(timing, cfg)
+        if self._bank_task is not None and not self._bank_task.done():
+            with suppress(TimeoutError):
+                await asyncio.wait_for(
+                    asyncio.shield(self._bank_task),
+                    timeout=INITIAL_BANK_WAIT_SEC,
+                )
+        self._swap_ready_bank()
+        return (
+            self._ready_bank is not None
+            or self._scheduler.bank_key is not None
+            or (self._bank_task is None or self._bank_task.done())
+        )
+
     async def _iter_rendered_pcm_chunks(self, *, initial_frames: int = 0) -> AsyncGenerator[bytes]:
         """Yield rendered stereo S16LE PCM chunks starting at ``initial_frames``."""
         cfg = self._config_provider()
         sample_rate = cfg.sample_rate
+        frame_bytes = DEFAULT_CHANNELS * (DEFAULT_BIT_DEPTH // 8)
         chunk_frames = max(1, round(self._chunk_duration_ms * sample_rate / MS_PER_SECOND))
         frames_emitted = initial_frames
         start_monotonic = time.monotonic()
@@ -174,11 +207,13 @@ class OverlayStreamSession:
                 if timing.is_playing:
                     self.mark_queue_active()
                 self._scheduler.update_config(cfg)
-                if self._ready_bank is not None:
-                    bank, ready_key = self._ready_bank
-                    self._ready_bank = None
-                    self._scheduler.swap_voice_bank(bank, ready_key)
-                if self._scheduler.bank_key is not None:
+                self._swap_ready_bank()
+                if self._scheduler.bank_key is None and self._async_initial_bank:
+                    if not await self._ensure_initial_bank_ready(timing, cfg):
+                        yield bytes(chunk_frames * frame_bytes)
+                        frames_emitted += chunk_frames
+                        continue
+                elif self._scheduler.bank_key is not None:
                     self._maybe_start_bank_build(timing, cfg)
 
                 pcm = await asyncio.to_thread(
@@ -282,4 +317,4 @@ class OverlayStreamSession:
                 if self._pending_bank_key == desired_key:
                     self._pending_bank_key = None
 
-        self._bank_task = asyncio.create_task(_build())
+        self._bank_task = self._task_creator(_build())
